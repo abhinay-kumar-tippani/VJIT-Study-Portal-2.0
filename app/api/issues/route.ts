@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/db';
 import { verifyToken, COOKIE_NAME } from '@/lib/auth';
 import Issue from '@/models/Issue';
+import { getBranchFromRollNumber } from '@/lib/branch';
 
-// Helper to authenticate user session
 async function getSessionUser(req: NextRequest) {
   const token = req.cookies.get(COOKIE_NAME)?.value || req.cookies.get('__session')?.value;
   if (!token) return null;
@@ -20,21 +20,18 @@ export async function GET(req: NextRequest) {
   try {
     await connectDB();
     const issues = await Issue.find({}).sort({ createdAt: -1 }).lean();
-    
-    // Map _id to string for react key ease
-    const mappedIssues = issues.map(iss => ({
+    const mappedIssues = issues.map((iss) => ({
       ...iss,
       _id: String(iss._id),
     }));
-
     return NextResponse.json({ issues: mappedIssues });
   } catch (err: any) {
     console.error('[api/issues/GET]', err);
-    return NextResponse.json({ error: 'Server error: ' + err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to load issues' }, { status: 500 });
   }
 }
 
-// POST /api/issues — Student reports a new issue
+// POST /api/issues — Student reports an issue or requests missing material/branch
 export async function POST(req: NextRequest) {
   const session = await getSessionUser(req);
   if (!session) {
@@ -42,7 +39,18 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { issueType, subject, description, screenshotUrl, branch, semester } = await req.json();
+    const {
+      issueType,
+      subject,
+      description,
+      screenshotUrl,
+      branch,
+      semester,
+      pageUrl,
+      activeTab,
+      fileName,
+      requestedBranch,
+    } = await req.json();
 
     if (!issueType || !description) {
       return NextResponse.json({ error: 'Issue type and description are required' }, { status: 400 });
@@ -50,27 +58,37 @@ export async function POST(req: NextRequest) {
 
     await connectDB();
 
+    const resolvedBranch = branch ? String(branch).trim() : getBranchFromRollNumber(session.rollNumber);
+    const resolvedSemester = semester ? String(semester).trim() : 'Unspecified';
+
     const newIssue = await Issue.create({
       studentRollNo: session.rollNumber,
       studentName: session.name,
-      branch: branch || 'CSE-AIML',
-      semester: semester || '4',
+      branch: resolvedBranch,
+      semester: resolvedSemester,
       issueType,
-      subject: subject || '',
-      description,
+      subject: subject ? String(subject).trim() : '',
+      description: String(description).trim(),
       screenshotUrl: screenshotUrl || '',
+      pageUrl: pageUrl ? String(pageUrl).slice(0, 500) : '',
+      activeTab: activeTab ? String(activeTab).slice(0, 60) : '',
+      fileName: fileName ? String(fileName).slice(0, 200) : '',
+      requestedBranch: requestedBranch ? String(requestedBranch).slice(0, 80) : '',
       status: 'pending',
     });
 
-    return NextResponse.json({
-      message: 'Your issue has been reported! We\'ll look into it soon.',
-      issue: {
-        ...newIssue.toObject(),
-        _id: String(newIssue._id),
+    return NextResponse.json(
+      {
+        message: "Your report has been submitted. We'll review it shortly.",
+        issue: {
+          ...newIssue.toObject(),
+          _id: String(newIssue._id),
+        },
       },
-    });
+      { status: 201 }
+    );
   } catch (err: any) {
     console.error('[api/issues/POST]', err);
-    return NextResponse.json({ error: 'Server error: ' + err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Could not submit report. Please try again.' }, { status: 500 });
   }
 }

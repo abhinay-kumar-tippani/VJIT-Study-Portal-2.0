@@ -1,21 +1,8 @@
-// @ts-nocheck
-
 import { NextRequest, NextResponse } from 'next/server';
 import { getDriveClient, ROOT_FOLDER_ID, FOLDER_MIME } from '@/lib/drive';
 import { verifyToken, COOKIE_NAME } from '@/lib/auth';
-import { getBranchSubjects, ACTIVE_SEM } from '@/lib/subjects';
+import { getBranchSubjects, getSemesterCoverage } from '@/lib/subjects';
 
-/**
- * GET /api/drive/files?branch=CSE-AIML&semester=4&subject=DM&tab=Notes
- *
- * Does the ENTIRE Drive tree traversal server-side in one request:
- *   root → branch → semester → subject → tab → files
- *
- * ~5× faster than the old approach of 5 sequential browser→server fetches.
- * Server-side folder ID cache means repeat requests for the same path are instant.
- */
-
-// ─── Type definitions for Google Drive files ───
 interface DriveFileBase {
   id: string;
   name?: string;
@@ -33,18 +20,14 @@ interface DriveFile extends DriveFileBase {
   modifiedTime?: string;
 }
 
-// ─── Server-side folder ID cache (persists for lifetime of the Node process) ───
 const folderIdCache = new Map<string, string | null>();
+const folderListCache = new Map<string, { data: DriveFolderOrShortcut[]; ts: number }>();
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/** List ONLY folders or shortcuts inside parentId (faster — filtered query) */
 async function listFolders(parentId: string): Promise<DriveFolderOrShortcut[]> {
   const cacheKey = `folders:${parentId}`;
-  // We cache folder lists for 5 minutes
-  if (!(listFolders as any)._cache) (listFolders as any)._cache = new Map();
-  const cache = (listFolders as any)._cache as Map<string, { data: DriveFolderOrShortcut[]; ts: number }>;
-  const cached = cache.get(cacheKey);
+  const cached = folderListCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < 5 * 60 * 1000) return cached.data;
 
   const drive = getDriveClient();
@@ -55,23 +38,21 @@ async function listFolders(parentId: string): Promise<DriveFolderOrShortcut[]> {
     orderBy: 'name',
   });
   const data: DriveFolderOrShortcut[] = (res.data.files as DriveFolderOrShortcut[]) ?? [];
-
-  cache.set(cacheKey, { data, ts: Date.now() });
+  folderListCache.set(cacheKey, { data, ts: Date.now() });
   return data;
 }
 
-/** Resolve a folder or shortcut by name inside parentId. Returns the real folder ID or null. */
 async function findFolder(
   parentId: string,
   subject: string,
-  label: string = ''
+  label = ''
 ): Promise<string | null> {
-  const key = `${parentId}::${subject}`;
+  const key = `${parentId}::${subject}::${label}`;
   if (folderIdCache.has(key)) return folderIdCache.get(key)!;
 
   const folders = await listFolders(parentId);
   const normSubject = norm(subject);
-  const normLabel   = norm(label);
+  const normLabel = norm(label);
 
   const findMatch = (candidate: DriveFolderOrShortcut): boolean => {
     const fn = norm(candidate.name ?? '');
@@ -82,39 +63,25 @@ async function findFolder(
     return false;
   };
 
-
   let exactFolder: DriveFolderOrShortcut | undefined;
   let exactShortcut: DriveFolderOrShortcut | undefined;
-  
-  folders.forEach((f: DriveFolderOrShortcut) => {
-    if (!exactFolder && f.mimeType === FOLDER_MIME && findMatch(f)) {
-      exactFolder = f;
-    }
-    if (!exactShortcut && f.mimeType === 'application/vnd.google-apps.shortcut' && findMatch(f)) {
-      exactShortcut = f;
-    }
-  });
 
-  let match: DriveFolderOrShortcut | undefined = exactFolder ?? exactShortcut;
-  if (!match) {
-    folders.some((f: DriveFolderOrShortcut) => {
-      if (findMatch(f)) {
-        match = f;
-        return true;
-      }
-      return false;
-    });
+  for (const f of folders) {
+    if (!exactFolder && f.mimeType === FOLDER_MIME && findMatch(f)) exactFolder = f;
+    if (!exactShortcut && f.mimeType === 'application/vnd.google-apps.shortcut' && findMatch(f)) exactShortcut = f;
   }
-  const found = match ? (match.mimeType === 'application/vnd.google-apps.shortcut'
-    ? match.shortcutDetails?.targetId ?? null
-    : match.id)
+
+  const match = exactFolder ?? exactShortcut;
+  const found = match
+    ? match.mimeType === 'application/vnd.google-apps.shortcut'
+      ? match.shortcutDetails?.targetId ?? null
+      : match.id ?? null
     : null;
 
   folderIdCache.set(key, found);
   return found;
 }
 
-/** List all non-folder files inside a folder (the final file list) */
 async function listFiles(folderId: string): Promise<DriveFile[]> {
   const drive = getDriveClient();
   const res = await drive.files.list({
@@ -126,8 +93,11 @@ async function listFiles(folderId: string): Promise<DriveFile[]> {
   return (res.data.files as DriveFile[]) ?? [];
 }
 
+/**
+ * GET /api/drive/files?branch=CSE-AIML&semester=4&subject=DBMS&tab=PYQs
+ * Never silently falls back to Semester 4 and never leaks Drive structure errors to students.
+ */
 export async function GET(req: NextRequest) {
-  // Auth check
   const token = req.cookies.get(COOKIE_NAME)?.value;
   const session = token ? await verifyToken(token) : null;
   if (!session) {
@@ -135,24 +105,38 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-  const branch   = searchParams.get('branch')   ?? '';
-  const semester = searchParams.get('semester')  ?? '4';
-  const subject  = searchParams.get('subject')   ?? '';
-  const label    = searchParams.get('label')     ?? '';
-  const tab      = searchParams.get('tab')       ?? 'Notes';
+  const branch = searchParams.get('branch') ?? '';
+  const semesterRaw = searchParams.get('semester') ?? '';
+  const semesterNum = Number(semesterRaw);
+  const subject = searchParams.get('subject') ?? '';
+  const label = searchParams.get('label') ?? '';
+  const tab = searchParams.get('tab') ?? 'Notes';
 
-  if (!branch || !subject) {
-    return NextResponse.json({ error: 'branch and subject are required' }, { status: 400 });
+  if (!branch || !subject || !Number.isFinite(semesterNum) || semesterNum < 1 || semesterNum > 8) {
+    return NextResponse.json(
+      { state: 'invalid', files: [], ytLink: null, error: 'Branch, semester (1–8), and subject are required.' },
+      { status: 400 }
+    );
   }
 
-  // Look up the subject configuration to find the correct Google Drive folder name and label
+  // If this branch+semester isn't published in the catalog, return clean not_published state
+  const coverage = getSemesterCoverage(branch, semesterNum);
+  const branchConfig = getBranchSubjects(branch, semesterNum);
+  if (coverage.status === 'coming_soon' && !branchConfig) {
+    return NextResponse.json({
+      state: 'not_published',
+      files: [],
+      ytLink: null,
+      message: 'Materials for this semester have not been published yet.',
+    });
+  }
+
   let driveFolderName = subject;
   let searchLabel = label;
-  const semNum = Number(semester) || ACTIVE_SEM;
-  const branchConfig = getBranchSubjects(branch, semNum);
   if (branchConfig) {
-    const foundSubject = [...(branchConfig.theory || []), ...(branchConfig.lab || [])]
-      .find((s) => s.id === subject || s.label === subject);
+    const foundSubject = [...(branchConfig.theory || []), ...(branchConfig.lab || [])].find(
+      (s) => s.id === subject || s.label === subject
+    );
     if (foundSubject) {
       driveFolderName = foundSubject.driveFolder;
       searchLabel = foundSubject.label;
@@ -160,44 +144,70 @@ export async function GET(req: NextRequest) {
   }
 
   if (!ROOT_FOLDER_ID) {
-    return NextResponse.json({ error: 'DRIVE_ROOT_FOLDER_ID not configured' }, { status: 500 });
+    console.error('[drive/files] DRIVE_ROOT_FOLDER_ID not configured');
+    return NextResponse.json(
+      {
+        state: 'drive_error',
+        files: [],
+        ytLink: null,
+        error: 'Unable to load files right now. Please try again shortly.',
+      },
+      { status: 503 }
+    );
   }
 
   try {
-    // ── Step 1: branch folder ─────────────────────────────────────────
     const branchId = await findFolder(ROOT_FOLDER_ID, branch);
     if (!branchId) {
-      return NextResponse.json({ error: `Branch "${branch}" not found in Drive` }, { status: 404 });
+      return NextResponse.json({
+        state: 'not_published',
+        files: [],
+        ytLink: null,
+        message: 'Materials for this branch have not been published yet.',
+      });
     }
 
-    // ── Step 2: semester folder ────────────────────────────────────────
-    // Try "Semester 4", "Sem 4", "Sem4", "4" — all in one shot
     const semFolders = await listFolders(branchId);
-    const semCandidates = [`semester${semester}`, `sem${semester}`, semester];
-    const semFolder: DriveFolderOrShortcut | undefined = semFolders.find((f: DriveFolderOrShortcut) => {
+    const semCandidates = [`semester${semesterNum}`, `sem${semesterNum}`, String(semesterNum)];
+    const semFolder = semFolders.find((f) => {
       const fn = norm(f.name ?? '');
       return semCandidates.some((c) => fn === c || fn.includes(c));
     });
-    if (!semFolder?.id) {
-      return NextResponse.json({ error: `Semester ${semester} not found in "${branch}"` }, { status: 404 });
-    }
-    // Cache it
-    folderIdCache.set(`${branchId}::Semester ${semester}`, semFolder.id);
+    const semId = semFolder
+      ? semFolder.mimeType === 'application/vnd.google-apps.shortcut'
+        ? semFolder.shortcutDetails?.targetId ?? null
+        : semFolder.id ?? null
+      : null;
 
-    // ── Step 3: subject folder ─────────────────────────────────
-    const subjectId = await findFolder(semFolder.id, driveFolderName, searchLabel);
+    if (!semId) {
+      return NextResponse.json({
+        state: 'not_published',
+        files: [],
+        ytLink: null,
+        message: 'No materials have been published for this semester yet.',
+      });
+    }
+
+    const subjectId = await findFolder(semId, driveFolderName, searchLabel);
     if (!subjectId) {
-      return NextResponse.json({ error: 'No materials uploaded yet for this subject.' }, { status: 404 });
+      return NextResponse.json({
+        state: 'empty',
+        files: [],
+        ytLink: null,
+        message: 'No files have been uploaded for this subject yet.',
+      });
     }
 
-    // ── Step 4: tab folder (Notes / PYQs / etc.) ───────────────────────
     const tabId = await findFolder(subjectId, tab);
     if (!tabId) {
-      // Tab folder doesn't exist — return empty (not an error)
-      return NextResponse.json({ files: [], ytLink: null });
+      return NextResponse.json({
+        state: 'empty',
+        files: [],
+        ytLink: null,
+        message: `No ${tab} uploaded yet.`,
+      });
     }
 
-    // ── Step 5: YouTube tab — read playlist.txt ────────────────────────
     if (tab === 'YouTube') {
       const drive = getDriveClient();
       const ytRes = await drive.files.list({
@@ -205,26 +215,44 @@ export async function GET(req: NextRequest) {
         fields: 'files(id, name)',
         pageSize: 10,
       });
-      const ytFiles: DriveFile[] = (ytRes.data.files as DriveFile[]) ?? [];
+      const ytFiles = (ytRes.data.files as DriveFile[]) ?? [];
       const txtFile = ytFiles.find(
-        (f: DriveFile) => f.name?.endsWith('.txt') || f.name?.toLowerCase().includes('playlist')
+        (f) => f.name?.endsWith('.txt') || f.name?.toLowerCase().includes('playlist')
       );
-      if (!txtFile?.id) return NextResponse.json({ files: [], ytLink: null });
-
-      const content = await drive.files.get(
+      if (!txtFile?.id) {
+        return NextResponse.json({ state: 'empty', files: [], ytLink: null });
+      }
+      const content = (await drive.files.get(
         { fileId: txtFile.id, alt: 'media' },
         { responseType: 'text' }
-      ) as unknown as { data: string };
+      )) as unknown as { data: string };
 
-      return NextResponse.json({ files: [], ytLink: (content.data ?? '').trim() });
+      const ytLink = (content.data ?? '').trim();
+      return NextResponse.json(
+        { state: ytLink ? 'ok' : 'empty', files: [], ytLink: ytLink || null },
+        { headers: { 'Cache-Control': 'private, max-age=60' } }
+      );
     }
 
-    // ── Step 6: list files in tab folder ──────────────────────────────
     const files = await listFiles(tabId);
-    return NextResponse.json({ files, ytLink: null });
-
+    return NextResponse.json(
+      {
+        state: files.length > 0 ? 'ok' : 'empty',
+        files,
+        ytLink: null,
+      },
+      { headers: { 'Cache-Control': 'private, max-age=60' } }
+    );
   } catch (err: any) {
-    console.error('[drive/files]', err.message);
-    return NextResponse.json({ error: 'Drive error: ' + err.message }, { status: 500 });
+    console.error('[drive/files]', err?.message);
+    return NextResponse.json(
+      {
+        state: 'drive_error',
+        files: [],
+        ytLink: null,
+        error: "Couldn't load files right now. Check your connection and try again.",
+      },
+      { status: 500 }
+    );
   }
 }

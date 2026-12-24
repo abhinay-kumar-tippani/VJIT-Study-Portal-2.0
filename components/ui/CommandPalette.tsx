@@ -2,267 +2,453 @@
 
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Search, X, FlaskConical, ArrowRight } from 'lucide-react';
-import { ALL_SUBJECTS, ACTIVE_SEM } from '@/lib/subjects';
+import { Search, X, ArrowRight, FileText, FlaskConical, Clock, Sparkles } from 'lucide-react';
+import {
+  searchCatalog,
+  buildEmptySearchSuggestions,
+  type SearchSuggestion,
+} from '@/lib/search';
 import { useFocusTrap } from '@/lib/hooks/useFocusTrap';
+import { usePreferences } from '@/components/providers/AppProviders';
 
-interface SearchResult {
-  id: string;
-  label: string;
-  short: string;
-  branch: string;
-  branchLabel: string;
-  type: 'theory' | 'lab';
-  href: string;
-}
+const RECENT_SEARCHES_PREFIX = 'vjit_recent_searches:';
 
-const BRANCH_LABELS: Record<string, string> = {
-  'CSE': 'CSE',
-  'CSE-AIML': 'CSE-AIML',
-  'CSE-DS': 'CSE-DS',
-  'IT': 'IT',
-};
-
-/** Build search index from ALL_SUBJECTS across semesters. */
-function buildIndex(): SearchResult[] {
-  const results: SearchResult[] = [];
-  for (const [semStr, branchMap] of Object.entries(ALL_SUBJECTS)) {
-    const semNum = Number(semStr);
-    for (const [branch, config] of Object.entries(branchMap)) {
-      for (const s of config.theory) {
-        results.push({
-          id: s.id,
-          label: s.label,
-          short: s.short,
-          branch,
-          branchLabel: BRANCH_LABELS[branch] || branch,
-          type: 'theory',
-          href: `/subject/${s.id}?branch=${branch}&semester=${semNum}&label=${encodeURIComponent(s.label)}`,
-        });
-      }
-      for (const s of config.lab || []) {
-        results.push({
-          id: s.id,
-          label: s.label,
-          short: s.short,
-          branch,
-          branchLabel: BRANCH_LABELS[branch] || branch,
-          type: 'lab',
-          href: `/subject/${s.id}?branch=${branch}&semester=${semNum}&label=${encodeURIComponent(s.label)}`,
-        });
-      }
-    }
-  }
-  return results;
-}
-
-/**
- * Global Cmd/Ctrl+K search palette for quickly jumping to any subject.
- */
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [remoteFiles, setRemoteFiles] = useState<SearchSuggestion[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [shortcutLabel, setShortcutLabel] = useState('Ctrl+K');
+
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const router = useRouter();
+  const { session, preferences } = usePreferences();
 
   useFocusTrap(modalRef, open);
 
-  const allResults = useMemo(() => buildIndex(), []);
+  const storageKey = `${RECENT_SEARCHES_PREFIX}${session?.rollNumber ?? 'guest'}`;
 
-  const filtered = useMemo(() => {
-    if (!query.trim()) return allResults.slice(0, 12);
-    const q = query.toLowerCase();
-    return allResults.filter(
-      (r) =>
-        r.label.toLowerCase().includes(q) ||
-        r.short.toLowerCase().includes(q) ||
-        r.id.toLowerCase().includes(q) ||
-        r.branchLabel.toLowerCase().includes(q) ||
-        r.type.toLowerCase().includes(q)
-    );
-  }, [query, allResults]);
-
-  // Reset selection when results change
-  useEffect(() => setSelectedIndex(0), [filtered]);
-
-  // Keyboard shortcut
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        setOpen((o) => !o);
-      }
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
+    const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
+    setShortcutLabel(isMac ? '⌘K' : 'Ctrl+K');
   }, []);
 
-  // Focus input when opened
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) setRecentSearches(arr.slice(0, 5));
+      }
+    } catch {
+      setRecentSearches([]);
+    }
+  }, [storageKey, open]);
+
+  const personalization = useMemo(
+    () => ({
+      homeBranch: preferences.academicBranch,
+      homeSemester: preferences.academicSemester,
+      pinnedKeys: preferences.pinnedSubjects.map((p) => `${p.branch}:${p.semester}:${p.id}`),
+      recentKeys: preferences.recentResources.map((r) => `${r.branch}:${r.semester}:${r.subjectId}`),
+    }),
+    [preferences.academicBranch, preferences.academicSemester, preferences.pinnedSubjects, preferences.recentResources]
+  );
+
+  const { parsed, smartActions, subjects } = useMemo(
+    () => searchCatalog(query, personalization),
+    [query, personalization]
+  );
+
+  // Debounced DB/indexed-file metadata search (zero AI API calls)
+  useEffect(() => {
+    const q = query.trim();
+    if (!open || !session || q.length < 2) {
+      setRemoteFiles([]);
+      setLoadingRemote(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLoadingRemote(true);
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, {
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setRemoteFiles(Array.isArray(data.files) ? data.files : []);
+        }
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name !== 'AbortError') setRemoteFiles([]);
+      } finally {
+        if (!controller.signal.aborted) setLoadingRemote(false);
+      }
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, open, session]);
+
+  const combined = useMemo(
+    () => [...smartActions, ...remoteFiles, ...subjects],
+    [smartActions, remoteFiles, subjects]
+  );
+
+  const emptySuggestions = useMemo(
+    () =>
+      buildEmptySearchSuggestions(
+        query,
+        parsed,
+        preferences.academicBranch,
+        preferences.academicSemester
+      ),
+    [query, parsed, preferences.academicBranch, preferences.academicSemester]
+  );
+
+  useEffect(() => setSelectedIndex(0), [query, combined.length]);
+
+  // Global keyboard & custom open events
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (!open) openerRef.current = document.activeElement as HTMLElement | null;
+        setOpen((o) => !o);
+      } else if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    const onOpenEvent = () => {
+      openerRef.current = document.activeElement as HTMLElement | null;
+      setOpen(true);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('open-command-palette', onOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('open-command-palette', onOpenEvent);
+    };
+  }, [open]);
+
+  // Focus management + restore opener on close
   useEffect(() => {
     if (open) {
       setQuery('');
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setRemoteFiles([]);
+      setTimeout(() => inputRef.current?.focus(), 40);
+    } else if (openerRef.current && typeof openerRef.current.focus === 'function') {
+      openerRef.current.focus();
+      openerRef.current = null;
     }
   }, [open]);
 
-  // Scroll selected item into view
   useEffect(() => {
     if (!listRef.current) return;
-    const el = listRef.current.children[selectedIndex] as HTMLElement;
-    el?.scrollIntoView({ block: 'nearest' });
+    const active = listRef.current.querySelector(`[data-idx="${selectedIndex}"]`) as HTMLElement | null;
+    active?.scrollIntoView({ block: 'nearest' });
   }, [selectedIndex]);
 
+  const saveRecentSearch = (term: string) => {
+    const clean = term.trim();
+    if (!clean || clean.length < 2) return;
+    const next = [clean, ...recentSearches.filter((s) => s.toLowerCase() !== clean.toLowerCase())].slice(0, 5);
+    setRecentSearches(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
   const navigate = useCallback(
-    (result: SearchResult) => {
+    (result: SearchSuggestion) => {
+      if (query.trim()) saveRecentSearch(query);
       setOpen(false);
       router.push(result.href);
     },
-    [router]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [router, query, storageKey, recentSearches]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex((i) => Math.min(i + 1, filtered.length - 1));
+      setSelectedIndex((i) => Math.min(i + 1, Math.max(0, combined.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter' && filtered[selectedIndex]) {
-      navigate(filtered[selectedIndex]);
+    } else if (e.key === 'Enter' && combined[selectedIndex]) {
+      e.preventDefault();
+      navigate(combined[selectedIndex]);
+    } else if (e.key === 'Home') {
+      setSelectedIndex(0);
+    } else if (e.key === 'End' && combined.length > 0) {
+      setSelectedIndex(combined.length - 1);
     }
   };
 
-  return (
-    <AnimatePresence>
-      {open && (
-        <div
-          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[100] flex items-start justify-center pt-[6vh] sm:pt-[15vh] px-3 sm:px-4"
-          onClick={() => setOpen(false)}
-        >
-          <motion.div
-            ref={modalRef}
-            initial={{ opacity: 0, scale: 0.95, y: -10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: -10 }}
-            transition={{ duration: 0.15 }}
-            className="w-full max-w-lg rounded-2xl glass-strong border border-custom shadow-2xl overflow-hidden max-h-[85dvh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Search input */}
-            <div className="flex items-center gap-3 px-4 py-3.5 border-b border-custom">
-              <Search className="w-4.5 h-4.5 text-muted-custom flex-shrink-0" />
-              <input
-                ref={inputRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Search subjects, e.g. 'DBMS PYQs'..."
-                className="flex-1 bg-transparent text-sm text-primary placeholder:text-muted-custom outline-none"
-              />
-              <kbd className="hidden sm:flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-card-custom border border-custom text-[10px] font-mono text-muted-custom">
-                ESC
-              </kbd>
-              <button
-                onClick={() => setOpen(false)}
-                className="sm:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-muted-custom hover:text-primary transition-colors"
-                aria-label="Close search"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+  if (!open) return null;
 
-            {/* Results */}
-            <div ref={listRef} className="flex-1 min-h-0 max-h-[50vh] overflow-y-auto py-2">
-              {filtered.length === 0 && (
-                <div className="px-4 py-8 text-center text-sm text-muted-custom">
-                  No subjects match &ldquo;{query}&rdquo;
-                </div>
-              )}
-              {filtered.map((result, i) => {
-                const isFirstTheory = result.type === 'theory' && filtered.findIndex((r) => r.type === 'theory') === i;
-                const isFirstLab = result.type === 'lab' && filtered.findIndex((r) => r.type === 'lab') === i;
+  let runningIdx = 0;
 
-                return (
-                  <div key={`${result.id}-${result.branch}-${result.type}`}>
-                    {isFirstTheory && (
-                      <div className="px-4 pt-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-muted-custom select-none">
-                        Theory Subjects
-                      </div>
-                    )}
-                    {isFirstLab && (
-                      <div className="px-4 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-muted-custom select-none border-t border-custom/40 mt-1">
-                        Lab Subjects
-                      </div>
-                    )}
-
-                    <button
-                      onClick={() => navigate(result)}
-                      onMouseEnter={() => setSelectedIndex(i)}
-                      className={`
-                        w-full flex items-center gap-3 px-4 py-3 sm:py-2.5 min-h-[44px] sm:min-h-0 text-left transition-colors
-                        ${i === selectedIndex ? 'bg-[rgb(var(--accent)_/_0.1)]' : 'hover:bg-card-custom/50'}
-                      `}
-                    >
-                      <div className="w-8 h-8 rounded-lg gradient-accent flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0 relative">
-                        {result.short.slice(0, 2)}
-                        {result.type === 'lab' && (
-                          <FlaskConical className="absolute -bottom-0.5 -right-0.5 w-3 h-3 text-white/80" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-medium text-primary truncate">{result.label}</div>
-                        <div className="flex items-center gap-2 text-[11px] text-muted-custom mt-0.5">
-                          <span>{result.branchLabel}</span>
-                          <span>·</span>
-                          <span className="capitalize">{result.type}</span>
-                        </div>
-                      </div>
-                      <ArrowRight className={`w-3.5 h-3.5 flex-shrink-0 transition-opacity ${i === selectedIndex ? 'text-[rgb(var(--accent-hover))] opacity-100' : 'opacity-0'}`} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Footer hint */}
-            <div className="hidden sm:flex px-4 py-2 border-t border-custom items-center gap-3 text-[10px] text-muted-custom flex-shrink-0">
-              <span className="flex items-center gap-1">
-                <kbd className="px-1 py-0.5 rounded bg-card-custom border border-custom font-mono">↑↓</kbd> Navigate
-              </span>
-              <span className="flex items-center gap-1">
-                <kbd className="px-1 py-0.5 rounded bg-card-custom border border-custom font-mono">↵</kbd> Open
-              </span>
-              <span className="flex items-center gap-1">
-                <kbd className="px-1 py-0.5 rounded bg-card-custom border border-custom font-mono">esc</kbd> Close
-              </span>
-            </div>
-          </motion.div>
+  const renderGroup = (
+    heading: string,
+    items: SearchSuggestion[],
+    groupKey: string
+  ) => {
+    if (items.length === 0) return null;
+    return (
+      <div key={groupKey} role="group" aria-label={heading} className="py-1.5">
+        <div className="px-4 py-1.5 text-[12px] font-semibold text-secondary">
+          {heading}
         </div>
-      )}
-    </AnimatePresence>
+        {items.map((result) => {
+          const idx = runningIdx++;
+          const selected = idx === selectedIndex;
+          const isLab = result.typeLabel === 'Lab';
+          const isFile = result.kind === 'file';
+          const isSmart = result.kind === 'smart';
+
+          return (
+            <button
+              key={result.key}
+              id={`search-opt-${idx}`}
+              data-idx={idx}
+              role="option"
+              aria-selected={selected}
+              type="button"
+              onClick={() => navigate(result)}
+              onMouseEnter={() => setSelectedIndex(idx)}
+              className={`w-full flex items-center gap-3 px-4 py-2.5 min-h-[52px] text-left transition-colors cursor-pointer ${
+                selected ? 'bg-surface-hover' : 'hover:bg-surface-hover/60'
+              }`}
+            >
+              <div
+                className={`min-w-[54px] px-2 h-8 rounded-lg border flex items-center justify-center gap-1 font-mono text-[12px] font-semibold flex-shrink-0 ${
+                  isSmart
+                    ? 'bg-accent text-on-accent border-accent'
+                    : 'bg-background text-primary border-border'
+                }`}
+              >
+                {isFile ? (
+                  <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : isLab ? (
+                  <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : isSmart ? (
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : null}
+                <span>{result.shortCode}</span>
+              </div>
+
+              <div className="flex-1 min-w-0">
+                <div className="text-[15px] font-semibold text-primary leading-snug line-clamp-2">
+                  {result.title}
+                </div>
+                <div className="study-meta mt-0.5 truncate">
+                  {result.subtitle}
+                  {result.isPinned ? ' · Pinned' : ''}
+                </div>
+              </div>
+
+              <ArrowRight
+                className={`w-4 h-4 flex-shrink-0 ${selected ? 'text-accent opacity-100' : 'opacity-0'}`}
+                aria-hidden="true"
+              />
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const quickExamples = ['DBMS PYQs', 'DM', 'CN Unit 2', 'Java lab record', '2-2 DBMS'];
+
+  return (
+    <div
+      className="fixed inset-0 bg-primary/45 z-[100] flex items-start justify-center pt-[4vh] sm:pt-[10vh] px-3 sm:px-4"
+      onClick={() => setOpen(false)}
+    >
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search study portal"
+        className="w-full max-w-2xl rounded-study bg-surface border border-border shadow-elevated overflow-hidden max-h-[86dvh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Search Input */}
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
+          <Search className="w-5 h-5 text-secondary flex-shrink-0" aria-hidden="true" />
+          <input
+            ref={inputRef}
+            type="search"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="portal-search-listbox"
+            aria-activedescendant={combined[selectedIndex] ? `search-opt-${selectedIndex}` : undefined}
+            aria-label="Search subjects, past papers, notes, or labs"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Try DBMS PYQs, CN Unit 2, Java lab, or DM..."
+            className="flex-1 min-w-0 bg-transparent text-base text-primary placeholder:text-secondary/80 outline-none"
+          />
+          <kbd className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-background border border-border text-[12px] font-mono text-secondary">
+            Esc
+          </kbd>
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study text-secondary hover:text-primary hover:bg-surface-hover flex-shrink-0"
+            aria-label="Close search"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Result Count Live Region */}
+        <div className="sr-only" aria-live="polite">
+          {combined.length === 0
+            ? `No results for ${query}`
+            : `${combined.length} results available${loadingRemote ? ', searching files' : ''}`}
+        </div>
+
+        {/* Recent searches & quick chips when input is empty */}
+        {!query.trim() && (
+          <div className="px-4 py-3 border-b border-border space-y-2.5 bg-background/50">
+            {recentSearches.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="study-meta mr-1 inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" /> Recent:
+                </span>
+                {recentSearches.map((term) => (
+                  <button
+                    key={term}
+                    type="button"
+                    onClick={() => setQuery(term)}
+                    className="px-2.5 min-h-[34px] rounded-full bg-surface border border-border hover:border-accent hover:text-accent text-[13px] text-primary transition-colors cursor-pointer"
+                  >
+                    {term}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="study-meta mr-1">Try:</span>
+              {quickExamples.map((ex) => (
+                <button
+                  key={ex}
+                  type="button"
+                  onClick={() => setQuery(ex)}
+                  className="px-2.5 min-h-[34px] rounded-full bg-surface border border-border hover:border-accent hover:text-accent text-[13px] text-secondary transition-colors cursor-pointer"
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Results */}
+        <div
+          id="portal-search-listbox"
+          role="listbox"
+          aria-label="Search results"
+          ref={listRef}
+          className="flex-1 min-h-0 overflow-y-auto divide-y divide-border"
+        >
+          {combined.length === 0 ? (
+            <div className="px-5 py-8 text-center space-y-4">
+              <p className="text-base font-medium text-primary">
+                No exact match for &ldquo;{query}&rdquo;
+              </p>
+              <p className="study-meta text-sm">
+                Try a shorter abbreviation or jump directly to a semester.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {emptySuggestions.map((s) => (
+                  <button
+                    key={s.label}
+                    type="button"
+                    onClick={() => {
+                      if (s.action === 'search') {
+                        setQuery(s.value);
+                      } else {
+                        setOpen(false);
+                        router.push(s.value);
+                      }
+                    }}
+                    className="study-action-secondary"
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              {renderGroup('Direct matches', smartActions, 'smart')}
+              {renderGroup('Matching files', remoteFiles, 'files')}
+              {renderGroup(
+                query.trim() ? 'Subjects' : 'Your subjects & pinned',
+                subjects,
+                'subjects'
+              )}
+              {loadingRemote && (
+                <div className="px-4 py-2.5 study-meta">Checking approved files…</div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer Hints */}
+        <div className="hidden sm:flex px-4 py-2.5 border-t border-border bg-background/50 items-center justify-between study-meta flex-shrink-0">
+          <div className="flex items-center gap-4">
+            <span>↑↓ Navigate</span>
+            <span>Enter Open</span>
+            <span>Esc Close</span>
+          </div>
+          <span className="font-mono">{shortcutLabel}</span>
+        </div>
+      </div>
+    </div>
   );
 }
 
-/** Small trigger button for the sidebar. */
+/** Trigger button for the desktop sidebar. */
 export function CommandPaletteTrigger() {
+  const [shortcutLabel, setShortcutLabel] = useState('Ctrl+K');
+
+  useEffect(() => {
+    const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
+    setShortcutLabel(isMac ? '⌘K' : 'Ctrl+K');
+  }, []);
+
   const handleClick = () => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }));
+    window.dispatchEvent(new Event('open-command-palette'));
   };
 
   return (
     <button
+      type="button"
       onClick={handleClick}
-      className="w-full flex items-center gap-3 px-3 py-3 min-h-[44px] rounded-xl text-sm font-medium text-secondary hover:text-primary hover:bg-card-custom/50 transition-all border border-transparent hover:border-custom/40"
+      className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-study text-sm font-medium text-secondary hover:text-primary bg-background border border-border hover:border-control-border transition-colors cursor-pointer"
     >
-      <Search className="w-4 h-4 flex-shrink-0" />
+      <Search className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
       <span>Search</span>
-      <kbd className="ml-auto hidden sm:flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-card-custom border border-custom text-[10px] font-mono text-muted-custom">
-        ⌘K
+      <kbd className="ml-auto hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-secondary">
+        {shortcutLabel}
       </kbd>
     </button>
   );

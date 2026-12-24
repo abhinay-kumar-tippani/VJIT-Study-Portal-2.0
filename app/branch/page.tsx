@@ -2,31 +2,22 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { usePreferences } from '@/components/providers/AppProviders';
 
-/**
- * Fallback redirect page for /branch route.
- * Redirects the user directly to their detected branch.
- */
 export default function BranchIndexPage() {
   const router = useRouter();
+  const { preferences, sessionLoaded } = usePreferences();
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((session) => {
-        const branch = session?.branch ?? 'CSE-AIML';
-        router.replace(`/branch/${branch}`);
-      })
-      .catch(() => {
-        router.replace('/branch/CSE-AIML');
-      });
-  }, [router]);
+    if (!sessionLoaded) return;
+    router.replace(
+      `/branch/${encodeURIComponent(preferences.academicBranch)}/semester/${preferences.academicSemester}`
+    );
+  }, [router, preferences.academicBranch, preferences.academicSemester, sessionLoaded]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center">
-      <div className="animate-pulse font-semibold text-sm text-indigo-400">
-        Redirecting to your branch...
-      </div>
+    <div className="min-h-[60vh] flex items-center justify-center px-4">
+      <p className="study-meta text-sm">Opening your subjects…</p>
     </div>
   );
 }

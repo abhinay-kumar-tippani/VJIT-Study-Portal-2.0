@@ -10,6 +10,11 @@ export interface IIssueDoc extends Document {
   subject?: string;
   description: string;
   screenshotUrl?: string;
+  // Backward-compatible context fields
+  pageUrl?: string;
+  activeTab?: string;
+  fileName?: string;
+  requestedBranch?: string;
   status: 'pending' | 'resolved';
   createdAt: Date;
   resolvedAt: Date | null;
@@ -20,7 +25,7 @@ const IssueSchema = new Schema<IIssueDoc>(
     reportId: {
       type: String,
       unique: true,
-      default: () => 'REP-' + Math.random().toString(36).substr(2, 9).toUpperCase(),
+      default: () => 'REP-' + Math.random().toString(36).slice(2, 11).toUpperCase(),
     },
     studentRollNo: { type: String, required: true, uppercase: true, trim: true },
     studentName: { type: String, required: true, trim: true },
@@ -42,6 +47,10 @@ const IssueSchema = new Schema<IIssueDoc>(
     subject: { type: String, default: '' },
     description: { type: String, required: true, trim: true },
     screenshotUrl: { type: String, default: '' },
+    pageUrl: { type: String, default: '' },
+    activeTab: { type: String, default: '' },
+    fileName: { type: String, default: '' },
+    requestedBranch: { type: String, default: '' },
     status: {
       type: String,
       enum: ['pending', 'resolved'],
@@ -52,7 +61,6 @@ const IssueSchema = new Schema<IIssueDoc>(
   { timestamps: true }
 );
 
-// Indexes
 IssueSchema.index({ studentRollNo: 1 });
 IssueSchema.index({ status: 1 });
 

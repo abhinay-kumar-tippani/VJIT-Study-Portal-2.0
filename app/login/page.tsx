@@ -1,19 +1,37 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { motion, AnimatePresence } from 'framer-motion';
-import { GraduationCap, Eye, EyeOff, Loader2, AlertCircle, MessageCircle, X, KeyRound, UserPlus } from 'lucide-react';
+import {
+  BookOpen, Eye, EyeOff, Loader2, AlertCircle,
+  MessageCircle, X, KeyRound, ExternalLink,
+} from 'lucide-react';
+import { sanitizeRedirect } from '@/lib/safeRedirect';
+import { useFocusTrap } from '@/lib/hooks/useFocusTrap';
 
-export default function LoginPage() {
+function LoginFormContent() {
   const router = useRouter();
-  const [form, setForm]       = useState({ rollNumber: '', password: '' });
-  const [showPw, setShowPw]   = useState(false);
+  const searchParams = useSearchParams();
+  const nextPath = sanitizeRedirect(searchParams.get('next'), '/dashboard');
+
+  const [form, setForm] = useState({ rollNumber: '', password: '' });
+  const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState('');
-  const [errorDetail, setErrorDetail] = useState('');
+  const [error, setError] = useState('');
   const [showHelpModal, setShowHelpModal] = useState(false);
+
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, showHelpModal);
+
+  useEffect(() => {
+    if (!showHelpModal) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowHelpModal(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [showHelpModal]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,198 +44,225 @@ export default function LoginPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rollNumber: form.rollNumber.trim().toUpperCase(),
-          password:   form.password,
+          password: form.password,
         }),
       });
-
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error ?? 'Login failed');
-        if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || process.env.NODE_ENV !== 'production')) {
-          setErrorDetail(data.detail ?? '');
-        }
+        setError(data.error ?? 'Sign in failed. Please check your roll number and password.');
         return;
       }
-      router.push('/dashboard');
+      router.push(nextPath);
       router.refresh();
     } catch {
-      setError('Network error — is the server running?');
+      setError('Network error — please check your connection and try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const adminWhatsApp = process.env.NEXT_PUBLIC_ADMIN_WHATSAPP || '91XXXXXXXXXX';
+  const adminWhatsApp = process.env.NEXT_PUBLIC_ADMIN_WHATSAPP || '';
+  const hasWhatsApp = Boolean(adminWhatsApp && !adminWhatsApp.includes('X'));
   const prefilledMsg = encodeURIComponent(
-    `Hi Admin! 👋 I forgot my VJIT Study Portal password.\n\nRoll Number: ${form.rollNumber.trim().toUpperCase() || '[Your Roll Number]'}\n\nPlease reset/delete my account so I can sign up again!`
+    `Hi, I need password help for my VJIT Study Portal account.\n\nRoll Number: ${form.rollNumber.trim().toUpperCase() || '[Your Roll Number]'}\n\nPlease help me reset my password without removing my saved materials or contributions.`
   );
-  const whatsappUrl = `https://wa.me/${adminWhatsApp}?text=${prefilledMsg}`;
-
-  const inputClass = `
-    w-full px-4 py-3 rounded-xl bg-card-custom border border-custom
-    text-primary placeholder:text-muted-custom text-sm font-mono
-    focus:outline-none focus:border-[rgb(var(--accent))] focus:ring-2 focus:ring-[rgb(var(--accent)_/_0.2)]
-    transition-all duration-150
-  `;
+  const whatsappUrl = hasWhatsApp
+    ? `https://wa.me/${adminWhatsApp}?text=${prefilledMsg}`
+    : '';
 
   return (
-    <div className="flex-grow flex items-center justify-center px-4 py-8">
-      <motion.div
-        initial={{ opacity: 0, y: 24, scale: 0.97 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-md"
-      >
-        <div className="glass-strong rounded-2xl p-6 sm:p-10 shadow-2xl relative">
-          {/* Logo */}
-          <div className="flex flex-col items-center mb-8">
-            <div className="w-14 h-14 rounded-2xl gradient-accent glow-accent flex items-center justify-center mb-4">
-              <GraduationCap className="w-7 h-7 text-white" />
-            </div>
-            <h1 className="text-2xl font-bold text-primary">Welcome back</h1>
-            <p className="text-secondary text-sm mt-1">Sign in to VJIT Study Portal</p>
+    <div className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
+      <div className="w-full max-w-md study-surface p-6 sm:p-8 shadow-quiet">
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="w-11 h-11 rounded-xl bg-accent text-on-accent flex items-center justify-center mb-3">
+            <BookOpen className="w-5 h-5" aria-hidden="true" />
           </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Roll Number */}
-            <div>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">
-                Roll Number
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. 24911A66J6"
-                value={form.rollNumber}
-                onChange={(e) => setForm((f) => ({ ...f, rollNumber: e.target.value }))}
-                required
-                autoCapitalize="characters"
-                className={inputClass}
-              />
-            </div>
-
-            {/* Password */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-semibold text-secondary uppercase tracking-wider block">
-                  Password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowHelpModal(true)}
-                  className="text-xs text-[rgb(var(--accent-hover))] hover:underline font-medium cursor-pointer"
-                >
-                  Forgot Password?
-                </button>
-              </div>
-              <div className="relative">
-                <input
-                  type={showPw ? 'text' : 'password'}
-                  placeholder="Your password"
-                  value={form.password}
-                  onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-                  required
-                  className={`${inputClass} pr-11`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPw((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
-                >
-                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Error */}
-            <AnimatePresence>
-              {error && (
-                <motion.div
-                  initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-                  className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm"
-                >
-                  <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
-                </motion.div>
-              )}
-              {errorDetail && process.env.NODE_ENV !== 'production' && (
-                <div className="text-xs text-secondary mt-1">{errorDetail}</div>
-              )}
-            </AnimatePresence>
-
-            {/* Submit */}
-            <motion.button
-              type="submit"
-              disabled={loading}
-              whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }}
-              className="w-full py-3 rounded-xl gradient-accent text-white font-semibold text-sm glow-accent disabled:opacity-60 flex items-center justify-center gap-2 mt-2 cursor-pointer"
-            >
-              {loading ? <><Loader2 className="w-4 h-4 animate-spin" /> Signing in...</> : 'Sign In'}
-            </motion.button>
-          </form>
-
-          <p className="text-center text-sm text-secondary mt-6">
-            No account?{' '}
-            <Link href="/signup" className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors">
-              Sign up here
-            </Link>
+          <h1 className="study-title">Sign in</h1>
+          <p className="study-meta text-sm mt-1">
+            {nextPath !== '/dashboard'
+              ? 'Sign in to continue to the study material link.'
+              : 'Access your VJIT Study Portal account.'}
           </p>
         </div>
-      </motion.div>
 
-      {/* Forgot Password / WhatsApp Help Modal */}
-      <AnimatePresence>
-        {showHelpModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 12 }}
-              className="w-full max-w-sm glass-strong rounded-2xl p-6 border border-custom relative shadow-2xl"
-            >
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate={false}>
+          <div>
+            <label htmlFor="login-roll" className="block text-sm font-medium text-primary mb-1.5">
+              Roll number
+            </label>
+            <input
+              id="login-roll"
+              name="rollNumber"
+              type="text"
+              placeholder="e.g. 24911A66J6"
+              value={form.rollNumber}
+              onChange={(e) => setForm((f) => ({ ...f, rollNumber: e.target.value }))}
+              required
+              autoComplete="username"
+              autoCapitalize="characters"
+              spellCheck={false}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'login-error' : undefined}
+              className="study-input font-mono uppercase placeholder:normal-case"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label htmlFor="login-password" className="block text-sm font-medium text-primary">
+                Password
+              </label>
               <button
-                onClick={() => setShowHelpModal(false)}
-                className="absolute top-4 right-4 p-1 rounded-lg text-muted-custom hover:text-primary transition-colors"
+                type="button"
+                onClick={() => setShowHelpModal(true)}
+                className="text-[13px] font-medium text-accent hover:underline cursor-pointer min-h-[32px]"
               >
-                <X className="w-4 h-4" />
+                Forgot password?
               </button>
+            </div>
+            <div className="relative">
+              <input
+                id="login-password"
+                name="password"
+                type={showPw ? 'text' : 'password'}
+                placeholder="Enter your password"
+                value={form.password}
+                onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+                required
+                autoComplete="current-password"
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'login-error' : undefined}
+                className="study-input pr-12"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                aria-label={showPw ? 'Hide password' : 'Show password'}
+                aria-pressed={showPw}
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study text-secondary hover:text-primary cursor-pointer"
+              >
+                {showPw ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
 
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                  <KeyRound className="w-5 h-5" />
+          {error && (
+            <div
+              id="login-error"
+              role="alert"
+              className="flex items-start gap-2 px-3.5 py-2.5 rounded-study bg-danger/10 border border-danger/30 text-danger text-sm"
+            >
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <button type="submit" disabled={loading} className="study-action w-full mt-2">
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                <span>Signing in...</span>
+              </>
+            ) : (
+              'Sign in'
+            )}
+          </button>
+        </form>
+
+        <p className="text-center text-sm text-secondary mt-6">
+          New here?{' '}
+          <Link
+            href={nextPath !== '/dashboard' ? `/signup?next=${encodeURIComponent(nextPath)}` : '/signup'}
+            className="text-accent font-medium hover:underline"
+          >
+            Create an account
+          </Link>
+        </p>
+      </div>
+
+      {/* Password Help Dialog (clear non-destructive language) */}
+      {showHelpModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-primary/45"
+          onClick={() => setShowHelpModal(false)}
+        >
+          <div
+            ref={modalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pw-help-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-surface rounded-study p-6 border border-border shadow-elevated space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-accent/10 border border-accent/25 text-accent flex items-center justify-center flex-shrink-0">
+                  <KeyRound className="w-4 h-4" aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-primary text-base">Forgot Password?</h3>
-                  <p className="text-xs text-secondary">Instant Account Reset</p>
+                  <h2 id="pw-help-title" className="text-base font-semibold text-primary">
+                    Contact support for password help
+                  </h2>
+                  <p className="study-meta">Your account stays intact</p>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="min-w-[44px] min-h-[44px] -mt-2 -mr-2 flex items-center justify-center rounded-study text-secondary hover:text-primary hover:bg-surface-hover"
+                aria-label="Close password help dialog"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
 
-              <p className="text-sm text-secondary leading-relaxed mb-5">
-                Message the Admin on WhatsApp to clear your old account details. Once cleared, you can immediately click <strong className="text-primary">Sign Up</strong> to set your new password!
-              </p>
+            <p className="text-sm text-secondary leading-relaxed">
+              Self-service email reset is not enabled yet. Contact a portal admin to update your password directly—your saved bookmarks, pinned subjects, and contributions are not deleted.
+            </p>
 
-              <div className="space-y-2.5">
+            <div className="space-y-2">
+              {hasWhatsApp ? (
                 <a
                   href={whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg shadow-emerald-500/5"
+                  className="study-action w-full"
                 >
-                  <MessageCircle className="w-4 h-4 fill-emerald-400 text-emerald-950" />
-                  Message Admin on WhatsApp
+                  <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                  <span>Open WhatsApp support</span>
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
                 </a>
+              ) : (
+                <p className="p-3 rounded-study bg-background border border-border study-meta">
+                  Reach out to your class coordinator or portal admin with your roll number to request a password reset.
+                </p>
+              )}
 
-                <Link
-                  href="/signup"
-                  onClick={() => setShowHelpModal(false)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-card-custom hover:bg-card-custom/80 border border-custom text-secondary hover:text-primary font-medium text-xs flex items-center justify-center gap-2 transition-all"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  Already Reset? Go to Sign Up
-                </Link>
-              </div>
-            </motion.div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="study-action-secondary w-full"
+              >
+                Back to sign in
+              </button>
+            </div>
           </div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex-1 flex items-center justify-center px-4 py-12">
+          <div className="w-full max-w-md h-80 skeleton rounded-study" />
+        </div>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

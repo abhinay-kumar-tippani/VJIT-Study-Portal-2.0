@@ -1,520 +1,965 @@
 'use client';
 
-import { useCallback, useState, useEffect } from 'react';
-import { useDropzone } from 'react-dropzone';
-import { motion, AnimatePresence } from 'framer-motion';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useDropzone, type FileRejection } from 'react-dropzone';
+import Link from 'next/link';
 import {
   Upload, CloudUpload, CheckCircle2, AlertCircle,
-  FileText, FileImage, FileType2, X, Loader2, PlusCircle
+  FileText, FileImage, FileType2, X, Loader2, RefreshCw, Send,
 } from 'lucide-react';
-import { getBranchSubjects } from '@/lib/subjects';
+import {
+  BRANCHES,
+  REQUESTABLE_BRANCHES,
+  RESOURCE_CATEGORIES,
+  getSemesterMeta,
+  groupBranchSubjects,
+} from '@/lib/subjects';
+import { isValidCatalogBranch } from '@/lib/branch';
+import { suggestTitleFromFilename } from '@/lib/resourceMeta';
+import { usePreferences } from '@/components/providers/AppProviders';
 import { toast } from '@/components/ui/toaster';
 
-const BRANCH_OPTIONS = [
-  { value: 'CSE-AIML', label: 'CSE — AI & Machine Learning' },
-  { value: 'CSE',      label: 'Computer Science Engineering (CSE)' },
-  { value: 'CSE-DS',   label: 'CSE — Data Science' },
-  { value: 'IT',       label: 'Information Technology (IT)' },
-  { value: 'ECE',      label: 'Electronics & Communication (ECE)' },
-  { value: 'EEE',      label: 'Electrical & Electronics (EEE)' },
-  { value: 'CIVIL',    label: 'Civil Engineering' },
-  { value: 'MECH',     label: 'Mechanical Engineering' },
-  { value: 'OTHER',    label: '+ Other / Custom Branch...' },
-];
-
-const SEMESTER_OPTIONS = [
-  { value: '1', label: '1st Semester' },
-  { value: '2', label: '2nd Semester' },
-  { value: '3', label: '3rd Semester' },
-  { value: '4', label: '4th Semester' },
-  { value: '5', label: '5th Semester' },
-  { value: '6', label: '6th Semester' },
-  { value: '7', label: '7th Semester' },
-  { value: '8', label: '8th Semester' },
-];
-
-const TYPES = [
-  { value: 'notes', label: 'Notes' },
-  { value: 'qbank', label: 'Question Bank' },
-  { value: 'pyq', label: 'PYQ' },
-  { value: 'syllabus', label: 'Syllabus' },
-  { value: 'youtube', label: 'YouTube Link' },
-];
-
-interface UploadedFile {
+interface QueuedFile {
+  id: string;
   file: File;
-  status: 'pending' | 'uploading' | 'done' | 'error';
-  progress: number;
+  suggestedTitle: string;
+  status: 'pending' | 'uploading' | 'submitted' | 'failed';
+  errorMessage?: string;
 }
 
-function getFileIcon(type: string) {
-  if (type.includes('pdf')) return FileText;
-  if (type.includes('image')) return FileImage;
-  if (type.includes('word') || type.includes('document')) return FileType2;
+const ACCEPTED_MIME = {
+  'application/pdf': ['.pdf'],
+  'image/*': ['.jpg', '.jpeg', '.png', '.webp'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+};
+
+const MAX_BYTES = 50 * 1024 * 1024;
+
+function getFileIcon(mime: string) {
+  if (mime.includes('pdf')) return FileText;
+  if (mime.includes('image')) return FileImage;
+  if (mime.includes('word') || mime.includes('document')) return FileType2;
   return FileText;
 }
 
-function getFileType(mimeType: string): 'pdf' | 'image' | 'docx' | 'other' {
-  if (mimeType.includes('pdf')) return 'pdf';
-  if (mimeType.includes('image')) return 'image';
-  if (mimeType.includes('word') || mimeType.includes('document')) return 'docx';
+function getFileType(mime: string): 'pdf' | 'image' | 'docx' | 'other' {
+  if (mime.includes('pdf')) return 'pdf';
+  if (mime.includes('image')) return 'image';
+  if (mime.includes('word') || mime.includes('document')) return 'docx';
   return 'other';
 }
 
-// Fallback general subject list for semesters/branches without explicit static configs
-const GENERAL_SUBJECTS = [
-  { id: 'M1', label: 'Mathematics I', short: 'M1' },
-  { id: 'M2', label: 'Mathematics II', short: 'M2' },
-  { id: 'M3', label: 'Mathematics III', short: 'M3' },
-  { id: 'EP', label: 'Engineering Physics', short: 'EP' },
-  { id: 'EC', label: 'Engineering Chemistry', short: 'EC' },
-  { id: 'PPS', label: 'Programming for Problem Solving (C)', short: 'PPS' },
-  { id: 'DS', label: 'Data Structures', short: 'DS' },
-  { id: 'COA', label: 'Computer Organization & Architecture', short: 'COA' },
-  { id: 'DLD', label: 'Digital Logic Design', short: 'DLD' },
-  { id: 'OS', label: 'Operating Systems', short: 'OS' },
-  { id: 'DBMS', label: 'Database Management Systems', short: 'DBMS' },
-  { id: 'CN', label: 'Computer Networks', short: 'CN' },
-  { id: 'DAA', label: 'Design & Analysis of Algorithms', short: 'DAA' },
-  { id: 'AI', label: 'Artificial Intelligence', short: 'AI' },
-  { id: 'ML', label: 'Machine Learning', short: 'ML' },
-  { id: 'JAVA', label: 'OOPs through Java', short: 'Java' },
-  { id: 'PYTHON', label: 'Python Programming', short: 'Python' },
-  { id: 'SE', label: 'Software Engineering', short: 'SE' },
-  { id: 'FLAT', label: 'Formal Languages & Automata Theory', short: 'FLAT' },
-  { id: 'CD', label: 'Compiler Design', short: 'CD' },
-  { id: 'WT', label: 'Web Technologies', short: 'WT' },
-  { id: 'CNS', label: 'Cryptography & Network Security', short: 'CNS' },
-  { id: 'CC', label: 'Cloud Computing', short: 'CC' },
-];
+function formatRejection(rej: FileRejection): string {
+  const reasons = rej.errors.map((e) => {
+    if (e.code === 'file-too-large') return 'exceeds the 50 MB size limit';
+    if (e.code === 'file-invalid-type') return 'unsupported file type (use PDF, JPG, PNG, WebP, or DOCX)';
+    return e.message;
+  });
+  return `${rej.file.name}: ${reasons.join(', ')}`;
+}
 
-export default function ContributePage() {
+function ContributeContent() {
+  const searchParams = useSearchParams();
+  const { session, preferences, prefsLoaded } = usePreferences();
+
+  const paramBranch = searchParams.get('branch');
+  const paramSem = searchParams.get('semester');
+  const paramSubject = searchParams.get('subject');
+  const paramType = searchParams.get('type');
+
+  const [mode, setMode] = useState<'upload' | 'request'>('upload');
+  const [initialized, setInitialized] = useState(false);
+
   const [form, setForm] = useState({
     branch: 'CSE-AIML',
-    customBranch: '',
     semester: '5',
     subject: '',
     customSubject: '',
     type: 'notes',
+    title: '',
+    unit: '',
+    examType: 'unknown',
+    examMonth: '',
+    examYear: '',
+    regulation: '',
+    creditMode: 'name' as 'name' | 'anonymous',
     youtubeUrl: '',
   });
 
-  const [files, setFiles] = useState<UploadedFile[]>([]);
+  // Separate request-form state for non-catalog branches / subjects
+  const [reqBranch, setReqBranch] = useState('ECE');
+  const [reqBranchCustom, setReqBranchCustom] = useState('');
+  const [reqSem, setReqSem] = useState('5');
+  const [reqSubject, setReqSubject] = useState('');
+  const [reqDetails, setReqDetails] = useState('');
+  const [reqSubmitting, setReqSubmitting] = useState(false);
+  const [reqStatus, setReqStatus] = useState<'idle' | 'done' | 'error'>('idle');
+  const [reqMessage, setReqMessage] = useState('');
+
+  const [files, setFiles] = useState<QueuedFile[]>([]);
+  const [rejectedErrors, setRejectedErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
-  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [summaryMsg, setSummaryMsg] = useState('');
+  const [summaryVariant, setSummaryVariant] = useState<'success' | 'warning' | 'error'>('success');
 
-  // Automatically fetch current student's branch and semester on load
+  // Prefill from URL context first, then saved academic term
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) {
-          setForm((f) => ({
-            ...f,
-            branch: data.branch || 'CSE-AIML',
-            semester: String(data.semester || '5'),
-          }));
-        }
-      })
-      .catch((err) => console.error('[Contribute Auth Fetch]', err));
-  }, []);
+    if (!prefsLoaded || initialized) return;
+    const validBranch = isValidCatalogBranch(paramBranch)
+      ? paramBranch
+      : preferences.academicBranch;
+    const validSem =
+      paramSem && Number(paramSem) >= 1 && Number(paramSem) <= 8
+        ? String(Number(paramSem))
+        : String(preferences.academicSemester);
+    const validType = RESOURCE_CATEGORIES.some((c) => c.dbType === paramType)
+      ? String(paramType)
+      : 'notes';
 
-  const getSubjectsList = (branch: string, semStr: string) => {
-    const sem = Number(semStr);
-    const data = getBranchSubjects(branch, sem);
-    const staticList = data ? [...data.theory, ...(data.lab || [])] : GENERAL_SUBJECTS;
-    
-    // Always append Custom option
-    return [
-      ...staticList,
-      { id: '__CUSTOM__', label: '+ Other / Custom Subject...', short: 'Custom' },
-    ];
-  };
+    setForm((f) => ({
+      ...f,
+      branch: validBranch,
+      semester: validSem,
+      subject: paramSubject || '',
+      type: validType,
+      creditMode: preferences.showNameInCredits ? 'name' : 'anonymous',
+    }));
+    setInitialized(true);
+  }, [prefsLoaded, initialized, paramBranch, paramSem, paramSubject, paramType, preferences]);
 
-  const activeSubjects = getSubjectsList(form.branch, form.semester);
+  const activeSubjects = useMemo(() => {
+    const g = groupBranchSubjects(form.branch, Number(form.semester));
+    if (!g) return [];
+    return [...g.theory, ...g.pe, ...g.oe, ...g.lab];
+  }, [form.branch, form.semester]);
 
-  // Clear subject selection if branch/sem changes and subject is no longer in option list
+  const selectedSubjectMeta = activeSubjects.find((s) => s.id === form.subject);
+  const selectedCategoryMeta = RESOURCE_CATEGORIES.find((c) => c.dbType === form.type) ?? RESOURCE_CATEGORIES[0];
+  const currentBranchMeta = BRANCHES.find((b) => b.id === form.branch);
+  const semMeta = getSemesterMeta(Number(form.semester));
+
+  // Clear subject only when user explicitly changes branch/sem and the subject isn't offered there
   useEffect(() => {
-    const validIds = activeSubjects.map((s) => s.id);
-    if (form.subject && form.subject !== '__CUSTOM__' && !validIds.includes(form.subject)) {
-      setForm((f) => ({ ...f, subject: '', customSubject: '' }));
+    if (!initialized || !form.subject || form.subject === '__CUSTOM__') return;
+    if (activeSubjects.length > 0 && !activeSubjects.some((s) => s.id === form.subject)) {
+      setForm((f) => ({ ...f, subject: '' }));
     }
-  }, [form.branch, form.semester, activeSubjects]);
+  }, [activeSubjects, form.subject, initialized]);
 
-  const onDrop = useCallback((accepted: File[]) => {
-    setFiles((prev) => [
-      ...prev,
-      ...accepted.map((f) => ({ file: f, status: 'pending' as const, progress: 0 })),
-    ]);
-  }, []);
+  const onDrop = useCallback(
+    (accepted: File[], rejections: FileRejection[]) => {
+      if (rejections.length > 0) {
+        setRejectedErrors(rejections.map(formatRejection));
+      } else {
+        setRejectedErrors([]);
+      }
+
+      if (accepted.length > 0) {
+        const added: QueuedFile[] = accepted.map((file, i) => ({
+          id: `${Date.now()}-${i}-${file.name}`,
+          file,
+          suggestedTitle: suggestTitleFromFilename(file.name, selectedCategoryMeta.tab),
+          status: 'pending',
+        }));
+        setFiles((prev) => [...prev, ...added]);
+        if (!form.title && added[0].suggestedTitle && added.length === 1) {
+          setForm((f) => ({ ...f, title: added[0].suggestedTitle }));
+        }
+      }
+    },
+    [selectedCategoryMeta.tab, form.title]
+  );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: {
-      'application/pdf': ['.pdf'],
-      'image/*': ['.jpg', '.jpeg', '.png', '.webp'],
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-    },
-    maxSize: 50 * 1024 * 1024, // 50MB
+    accept: ACCEPTED_MIME,
+    maxSize: MAX_BYTES,
   });
 
-  const removeFile = (i: number) => setFiles((f) => f.filter((_, idx) => idx !== i));
+  const removeFile = (id: string) => {
+    setFiles((prev) => prev.filter((item) => item.id !== id));
+  };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    const finalBranch = form.branch === 'OTHER' ? form.customBranch.trim() : form.branch;
+  const uploadQueuedFiles = async (targetIds?: string[]) => {
     const finalSubject = form.subject === '__CUSTOM__' ? form.customSubject.trim() : form.subject;
-
-    if (!finalBranch) {
-      setError('Please select or specify a branch');
-      return;
-    }
-    if (!form.semester) {
-      setError('Please select a semester');
-      return;
-    }
     if (!finalSubject) {
-      setError('Please select or specify a subject');
+      setFormError('Please select a subject before uploading.');
       return;
     }
-    if (form.type !== 'youtube' && files.length === 0) {
-      setError('Please select at least one file to upload');
+
+    const toProcess = files.filter((f) =>
+      targetIds ? targetIds.includes(f.id) : f.status !== 'submitted'
+    );
+    if (toProcess.length === 0) {
+      setFormError('Add at least one file to submit.');
       return;
     }
 
     setSubmitting(true);
-    setError('');
+    setFormError('');
+    setSummaryMsg('');
 
-    try {
-      if (form.type === 'youtube') {
-        const selectedSubject = activeSubjects.find((s) => s.id === finalSubject);
-        const subjectLabel = selectedSubject ? selectedSubject.label : finalSubject;
+    let okCount = 0;
+    let failCount = 0;
 
-        await fetch('/api/resources', {
+    for (const item of toProcess) {
+      setFiles((prev) =>
+        prev.map((f) => (f.id === item.id ? { ...f, status: 'uploading', errorMessage: undefined } : f))
+      );
+
+      try {
+        // Step 1: Upload binary to storage
+        const fd = new FormData();
+        fd.append('file', item.file);
+        const upRes = await fetch('/api/upload/gcs', { method: 'POST', body: fd });
+        const upData = await upRes.json().catch(() => ({}));
+        if (!upRes.ok || !upData.viewUrl) {
+          throw new Error(upData.error || 'File upload failed.');
+        }
+
+        // Step 2: Save resource metadata — MUST check res.ok!
+        const finalTitle =
+          (toProcess.length === 1 && form.title.trim()) ||
+          item.suggestedTitle.trim() ||
+          item.file.name.replace(/\.[^.]+$/, '');
+
+        const metaRes = await fetch('/api/resources', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: `${subjectLabel} — YouTube Resource`,
+            title: finalTitle,
             type: form.type,
-            branch: finalBranch,
+            branch: form.branch,
             semester: Number(form.semester),
             subject: finalSubject,
-            url: form.youtubeUrl,
-            fileType: 'youtube',
+            url: upData.viewUrl,
+            fileType: getFileType(item.file.type),
+            unit: form.unit ? Number(form.unit) : null,
+            examType: form.type === 'pyq' ? form.examType : 'unknown',
+            examMonth: form.type === 'pyq' ? form.examMonth.trim() : '',
+            examYear: form.type === 'pyq' && form.examYear ? Number(form.examYear) : null,
+            regulation: form.type === 'pyq' ? form.regulation.trim() : '',
+            creditMode: form.creditMode,
           }),
         });
-      } else {
-        // Upload each file to storage and create resource record
-        for (let i = 0; i < files.length; i++) {
-          const { file } = files[i];
-          setFiles((f) =>
-            f.map((item, idx) => idx === i ? { ...item, status: 'uploading' } : item)
-          );
-
-          const uploadData = new FormData();
-          uploadData.append('file', file);
-
-          const uploadRes = await fetch('/api/upload/gcs', {
-            method: 'POST',
-            body: uploadData,
-          });
-
-          if (!uploadRes.ok) {
-            const data = await uploadRes.json();
-            setError(data.error || 'Failed to upload file to storage.');
-            toast({
-              variant: 'error',
-              title: 'Upload failed',
-              description: data.error || 'Failed to upload file.',
-            });
-            setFiles((f) =>
-              f.map((item, idx) => idx === i ? { ...item, status: 'error', progress: 0 } : item)
-            );
-            return;
-          }
-
-          const { viewUrl } = await uploadRes.json();
-
-          await fetch('/api/resources', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              title: file.name.replace(/\.[^.]+$/, ''),
-              type: form.type,
-              branch: finalBranch,
-              semester: Number(form.semester),
-              subject: finalSubject,
-              url: viewUrl,
-              fileType: getFileType(file.type),
-            }),
-          });
-
-          setFiles((f) =>
-            f.map((item, idx) => idx === i ? { ...item, status: 'done', progress: 100 } : item)
-          );
+        const metaData = await metaRes.json().catch(() => ({}));
+        if (!metaRes.ok) {
+          throw new Error(metaData.error || 'Could not save file details.');
         }
-      }
 
-      setStatus('success');
-      setFiles([]);
-      toast({
-        variant: 'success',
-        title: 'Upload submitted!',
-        description: 'Pending admin approval.',
-      });
-    } catch {
-      setStatus('error');
-      setError('Upload failed — check your connection or storage configuration');
-      toast({
-        variant: 'error',
-        title: 'Upload failed',
-        description: 'Check your connection or storage configuration.',
-      });
-    } finally {
-      setSubmitting(false);
+        okCount++;
+        setFiles((prev) =>
+          prev.map((f) => (f.id === item.id ? { ...f, status: 'submitted', errorMessage: undefined } : f))
+        );
+      } catch (err: unknown) {
+        failCount++;
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === item.id
+              ? { ...f, status: 'failed', errorMessage: err instanceof Error ? err.message : 'Upload failed.' }
+              : f
+          )
+        );
+      }
+    }
+
+    setSubmitting(false);
+
+    if (okCount > 0 && failCount === 0) {
+      setSummaryVariant('success');
+      setSummaryMsg(
+        `${okCount} file${okCount !== 1 ? 's' : ''} uploaded — pending admin approval before appearing publicly.`
+      );
+      toast({ variant: 'success', title: `${okCount} uploaded`, description: 'Pending admin approval.' });
+    } else if (okCount > 0 && failCount > 0) {
+      setSummaryVariant('warning');
+      setSummaryMsg(`${okCount} submitted, ${failCount} need${failCount === 1 ? 's' : ''} attention. Fix or retry failed items below.`);
+    } else {
+      setSummaryVariant('error');
+      setSummaryMsg(`${failCount} file${failCount !== 1 ? 's' : ''} failed to save. Review the errors below and retry.`);
     }
   };
 
-  const inputClass = `
-    w-full px-4 py-2.5 rounded-xl bg-card-custom border border-custom
-    text-primary placeholder:text-muted-custom text-sm
-    focus:outline-none focus:border-[rgb(var(--accent))] focus:ring-2 focus:ring-[rgb(var(--accent)_/_0.2)]
-    transition-all duration-150
-  `;
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) {
+      setFormError('Please sign in to upload study materials.');
+      return;
+    }
+
+    const finalSubject = form.subject === '__CUSTOM__' ? form.customSubject.trim() : form.subject;
+    if (!finalSubject) {
+      setFormError('Please select or enter a subject.');
+      return;
+    }
+
+    if (form.type === 'youtube') {
+      if (!form.youtubeUrl.trim()) {
+        setFormError('Please paste a valid YouTube link.');
+        return;
+      }
+      setSubmitting(true);
+      setFormError('');
+      setSummaryMsg('');
+      try {
+        const res = await fetch('/api/resources', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: form.title.trim() || `${selectedSubjectMeta?.label || finalSubject} — Video playlist`,
+            type: 'youtube',
+            branch: form.branch,
+            semester: Number(form.semester),
+            subject: finalSubject,
+            url: form.youtubeUrl.trim(),
+            fileType: 'youtube',
+            creditMode: form.creditMode,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not save the video link.');
+        }
+        setSummaryVariant('success');
+        setSummaryMsg('Video link submitted — pending admin approval before appearing publicly.');
+        setForm((f) => ({ ...f, youtubeUrl: '', title: '' }));
+        toast({ variant: 'success', title: 'Video link submitted', description: 'Pending admin approval.' });
+      } catch (err: unknown) {
+        setSummaryVariant('error');
+        setSummaryMsg(err instanceof Error ? err.message : 'Submission failed.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    await uploadQueuedFiles();
+  };
+
+  const handleRequestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) {
+      setReqStatus('error');
+      setReqMessage('Please sign in to submit a branch or subject request.');
+      return;
+    }
+    const targetBranch = reqBranch === 'OTHER' ? reqBranchCustom.trim() : reqBranch;
+    if (!targetBranch || !reqSubject.trim()) {
+      setReqStatus('error');
+      setReqMessage('Please enter both the branch and subject name.');
+      return;
+    }
+    setReqSubmitting(true);
+    setReqStatus('idle');
+    setReqMessage('');
+    try {
+      const res = await fetch('/api/issues', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          issueType: 'Missing Study Material',
+          branch: targetBranch,
+          requestedBranch: targetBranch,
+          semester: reqSem,
+          subject: reqSubject.trim(),
+          description: reqDetails.trim() || `Requesting catalog support for ${targetBranch} Sem ${reqSem} — ${reqSubject.trim()}.`,
+          pageUrl: typeof window !== 'undefined' ? window.location.href : '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Request could not be submitted.');
+      setReqStatus('done');
+      setReqMessage('Request received. The admin team will review adding this branch/subject.');
+      setReqSubject('');
+      setReqDetails('');
+    } catch (err: unknown) {
+      setReqStatus('error');
+      setReqMessage(err instanceof Error ? err.message : 'Could not submit request.');
+    } finally {
+      setReqSubmitting(false);
+    }
+  };
+
+  const failedFiles = files.filter((f) => f.status === 'failed');
+  const destinationLabel = `${form.branch} · ${semMeta.fullLabel} · ${selectedSubjectMeta?.label || (form.subject === '__CUSTOM__' ? form.customSubject || 'Custom subject' : 'Select subject')} · ${selectedCategoryMeta.label}`;
 
   return (
-    <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-10 max-w-3xl mx-auto w-full">
-      <motion.div initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} className="mb-8">
-        <h1 className="text-page-h1">Contribute Resources</h1>
-        <p className="text-secondary mt-1">Upload & share study materials for any branch, semester, or subject</p>
-      </motion.div>
+    <div className="max-w-3xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
+      <div>
+        <h1 className="study-title">Contribute resources</h1>
+        <p className="study-meta text-sm mt-1">
+          Share notes, past papers, question banks, syllabus PDFs, textbooks, or video links with your classmates.
+        </p>
+      </div>
 
-      <motion.form
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-        onSubmit={handleSubmit}
-        className="space-y-6"
-      >
-        {/* Metadata */}
-        <div className="card p-4 sm:p-6 space-y-5">
-          <h2 className="font-semibold text-primary">Resource Details</h2>
+      {!session && (
+        <div className="study-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-sm text-primary">Sign in to upload materials or request missing subjects.</p>
+          <Link href="/login?next=/contribute" className="study-action flex-shrink-0">
+            Sign in
+          </Link>
+        </div>
+      )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-3">
-            {/* Branch Selector */}
+      {/* Upload vs Request Tabs */}
+      <div role="tablist" aria-label="Contribution mode" className="flex items-center gap-2 border-b border-border">
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'upload'}
+          onClick={() => setMode('upload')}
+          className={`min-h-[44px] px-4 text-sm font-medium border-b-2 -mb-px cursor-pointer transition-colors ${
+            mode === 'upload'
+              ? 'border-accent text-accent font-semibold'
+              : 'border-transparent text-secondary hover:text-primary'
+          }`}
+        >
+          Upload to catalog
+        </button>
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'request'}
+          onClick={() => setMode('request')}
+          className={`min-h-[44px] px-4 text-sm font-medium border-b-2 -mb-px cursor-pointer transition-colors ${
+            mode === 'request'
+              ? 'border-accent text-accent font-semibold'
+              : 'border-transparent text-secondary hover:text-primary'
+          }`}
+        >
+          Request another branch / subject
+        </button>
+      </div>
+
+      {mode === 'request' ? (
+        <form onSubmit={handleRequestSubmit} className="study-surface p-5 sm:p-6 space-y-4">
+          <p className="study-meta text-sm">
+            Direct uploads currently support CSE, CSE-AIML, CSE-DS, and IT. Use this form to request ECE, EEE, Civil, Mechanical, or unlisted subjects.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">Branch *</label>
+              <label htmlFor="req-branch" className="block text-sm font-medium text-primary mb-1.5">
+                Branch
+              </label>
               <select
-                value={form.branch}
-                onChange={(e) => setForm((f) => ({ ...f, branch: e.target.value }))}
-                className={`${inputClass} cursor-pointer`}
+                id="req-branch"
+                value={reqBranch}
+                onChange={(e) => setReqBranch(e.target.value)}
+                className="study-select w-full h-[44px]"
               >
-                {BRANCH_OPTIONS.map((b) => (
-                  <option key={b.value} value={b.value}>{b.label}</option>
+                {REQUESTABLE_BRANCHES.map((b) => (
+                  <option key={b.value} value={b.value}>{b.value === 'OTHER' ? 'Other' : b.value}</option>
                 ))}
               </select>
+              <p className="study-meta mt-1 truncate">
+                {REQUESTABLE_BRANCHES.find((b) => b.value === reqBranch)?.label}
+              </p>
             </div>
 
-            {/* Semester Selector */}
             <div>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">Semester *</label>
+              <label htmlFor="req-sem" className="block text-sm font-medium text-primary mb-1.5">
+                Semester
+              </label>
               <select
-                value={form.semester}
-                onChange={(e) => setForm((f) => ({ ...f, semester: e.target.value }))}
-                className={`${inputClass} cursor-pointer`}
+                id="req-sem"
+                value={reqSem}
+                onChange={(e) => setReqSem(e.target.value)}
+                className="study-select w-full"
               >
-                {SEMESTER_OPTIONS.map((s) => (
-                  <option key={s.value} value={s.value}>{s.label}</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                  <option key={s} value={String(s)}>{getSemesterMeta(s).fullLabel}</option>
                 ))}
-              </select>
-            </div>
-
-            {/* Resource Type */}
-            <div>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">Type *</label>
-              <select value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))} className={`${inputClass} cursor-pointer`}>
-                {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
             </div>
           </div>
 
-          {/* Custom Branch Input (if OTHER chosen) */}
-          {form.branch === 'OTHER' && (
-            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">Branch Name *</label>
-              <input
-                type="text"
-                value={form.customBranch}
-                onChange={(e) => setForm((f) => ({ ...f, customBranch: e.target.value }))}
-                placeholder="e.g. AI & Data Science, Chemical Eng..."
-                required
-                className={inputClass}
-              />
-            </motion.div>
-          )}
-
-          {/* Subject Dropdown */}
-          <div>
-            <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">Subject *</label>
-            <select
-              value={form.subject}
-              onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
-              required
-              className={`${inputClass} cursor-pointer`}
-            >
-              <option value="">Select a Subject...</option>
-              {activeSubjects.map((sub) => (
-                <option key={sub.id} value={sub.id}>
-                  {sub.label} {sub.short ? `(${sub.short})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Custom Subject Input (if __CUSTOM__ chosen) */}
-          {form.subject === '__CUSTOM__' && (
-            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }}>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 flex items-center gap-1">
-                <PlusCircle className="w-3.5 h-3.5 text-[rgb(var(--accent-hover))]" />
-                <span>Custom Subject Name *</span>
+          {reqBranch === 'OTHER' && (
+            <div>
+              <label htmlFor="req-branch-custom" className="block text-sm font-medium text-primary mb-1.5">
+                Branch name
               </label>
               <input
+                id="req-branch-custom"
                 type="text"
-                value={form.customSubject}
-                onChange={(e) => setForm((f) => ({ ...f, customSubject: e.target.value }))}
-                placeholder="e.g. Control Systems, VLSI Design, Fluid Mechanics..."
                 required
-                className={inputClass}
-              />
-            </motion.div>
-          )}
-
-          {form.type === 'youtube' && (
-            <div>
-              <label className="text-xs font-semibold text-secondary uppercase tracking-wider mb-1.5 block">YouTube URL *</label>
-              <input
-                type="url"
-                value={form.youtubeUrl}
-                onChange={(e) => setForm((f) => ({ ...f, youtubeUrl: e.target.value }))}
-                placeholder="https://www.youtube.com/watch?v=..."
-                required
-                className={inputClass}
+                value={reqBranchCustom}
+                onChange={(e) => setReqBranchCustom(e.target.value)}
+                placeholder="e.g. Biomedical Engineering"
+                className="study-input"
               />
             </div>
           )}
-        </div>
 
-        {/* Drop zone */}
-        {form.type !== 'youtube' && (
-          <div className="card p-4 sm:p-6">
-            <h2 className="font-semibold text-primary mb-4">Upload Files</h2>
+          <div>
+            <label htmlFor="req-subject" className="block text-sm font-medium text-primary mb-1.5">
+              Subject name
+            </label>
+            <input
+              id="req-subject"
+              type="text"
+              required
+              value={reqSubject}
+              onChange={(e) => setReqSubject(e.target.value)}
+              placeholder="e.g. Digital Signal Processing"
+              className="study-input"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="req-details" className="block text-sm font-medium text-primary mb-1.5">
+              Notes (optional)
+            </label>
+            <textarea
+              id="req-details"
+              rows={3}
+              value={reqDetails}
+              onChange={(e) => setReqDetails(e.target.value)}
+              placeholder="Share which regulation, notes, or papers you need..."
+              className="study-input resize-y min-h-[88px]"
+            />
+          </div>
+
+          {reqMessage && (
             <div
-              {...getRootProps()}
-              className={`
-                border-2 border-dashed rounded-2xl p-6 sm:p-10 text-center cursor-pointer
-                transition-all duration-200
-                ${isDragActive
-                  ? 'border-[rgb(var(--accent))] bg-[rgb(var(--accent)_/_0.1)]'
-                  : 'border-custom hover:border-[rgb(var(--accent)_/_0.5)] hover:bg-[rgb(var(--accent)_/_0.05)]'
-                }
-              `}
+              role={reqStatus === 'error' ? 'alert' : 'status'}
+              className={`p-3 rounded-study border text-sm flex items-center gap-2 ${
+                reqStatus === 'error'
+                  ? 'bg-danger/10 border-danger/30 text-danger'
+                  : 'bg-success/10 border-success/30 text-success'
+              }`}
             >
-              <input {...getInputProps()} />
-              <motion.div
-                animate={isDragActive ? { scale: 1.1 } : { scale: 1 }}
-                className="flex flex-col items-center gap-3"
-              >
-                <CloudUpload className={`w-10 h-10 ${isDragActive ? 'text-[rgb(var(--accent-hover))]' : 'text-muted-custom'}`} />
-                <div>
-                  <p className="font-semibold text-primary">
-                    {isDragActive ? 'Drop files here' : 'Drag & drop files here'}
-                  </p>
-                  <p className="text-sm text-secondary mt-0.5">or click to browse · PDF, Images, DOCX · Max 50MB</p>
-                </div>
-              </motion.div>
+              {reqStatus === 'error' ? <AlertCircle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>{reqMessage}</span>
+            </div>
+          )}
+
+          <button type="submit" disabled={reqSubmitting} className="study-action w-full">
+            {reqSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            <span>{reqSubmitting ? 'Sending request...' : 'Submit request'}</span>
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Academic Destination Fields */}
+          <div className="study-surface p-5 sm:p-6 space-y-4">
+            <h2 className="text-base font-semibold text-primary">Resource details</h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="contrib-branch" className="block text-sm font-medium text-primary mb-1.5">
+                  Branch
+                </label>
+                <select
+                  id="contrib-branch"
+                  value={form.branch}
+                  onChange={(e) => setForm((f) => ({ ...f, branch: e.target.value }))}
+                  className="study-select w-full"
+                >
+                  {BRANCHES.map((b) => (
+                    <option key={b.id} value={b.id}>{b.short}</option>
+                  ))}
+                </select>
+                {currentBranchMeta && (
+                  <p className="study-meta mt-1 truncate">{currentBranchMeta.label}</p>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="contrib-sem" className="block text-sm font-medium text-primary mb-1.5">
+                  Semester
+                </label>
+                <select
+                  id="contrib-sem"
+                  value={form.semester}
+                  onChange={(e) => setForm((f) => ({ ...f, semester: e.target.value }))}
+                  className="study-select w-full"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                    <option key={s} value={String(s)}>{getSemesterMeta(s).shortLabel}</option>
+                  ))}
+                </select>
+                <p className="study-meta mt-1">Year {semMeta.year}</p>
+              </div>
+
+              <div>
+                <label htmlFor="contrib-type" className="block text-sm font-medium text-primary mb-1.5">
+                  Category
+                </label>
+                <select
+                  id="contrib-type"
+                  value={form.type}
+                  onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}
+                  className="study-select w-full"
+                >
+                  {RESOURCE_CATEGORIES.map((c) => (
+                    <option key={c.slug} value={c.dbType}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            {/* File list */}
-            <AnimatePresence>
-              {files.length > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  className="mt-4 space-y-2"
+            <div>
+              <label htmlFor="contrib-subject" className="block text-sm font-medium text-primary mb-1.5">
+                Subject
+              </label>
+              <select
+                id="contrib-subject"
+                required
+                value={form.subject}
+                onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
+                className="study-select w-full"
+              >
+                <option value="">Select a subject...</option>
+                {activeSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label} ({s.short})
+                  </option>
+                ))}
+                <option value="__CUSTOM__">Other subject in this semester…</option>
+              </select>
+            </div>
+
+            {form.subject === '__CUSTOM__' && (
+              <div>
+                <label htmlFor="contrib-custom-subject" className="block text-sm font-medium text-primary mb-1.5">
+                  Subject name
+                </label>
+                <input
+                  id="contrib-custom-subject"
+                  type="text"
+                  required
+                  value={form.customSubject}
+                  onChange={(e) => setForm((f) => ({ ...f, customSubject: e.target.value }))}
+                  placeholder="Enter the exact subject name"
+                  className="study-input"
+                />
+              </div>
+            )}
+
+            {/* Editable Title Preview */}
+            <div>
+              <label htmlFor="contrib-title" className="block text-sm font-medium text-primary mb-1.5">
+                Display title {form.type === 'pyq' ? '(e.g. July 2024 · Supplementary)' : '(recommended)'}
+              </label>
+              <input
+                id="contrib-title"
+                type="text"
+                value={form.title}
+                onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                placeholder={
+                  form.type === 'pyq'
+                    ? 'e.g. July 2024 · Supplementary'
+                    : form.type === 'notes'
+                      ? 'e.g. Unit 3 · Normalization'
+                      : 'Readable title shown to students'
+                }
+                className="study-input"
+              />
+              <p className="study-meta mt-1">
+                Avoid uploading raw numeric filenames. A clear title helps classmates pick the right file without opening it.
+              </p>
+            </div>
+
+            {/* Conditional Metadata: Unit for Notes/Q-Bank */}
+            {(form.type === 'notes' || form.type === 'qbank') && (
+              <div className="max-w-xs">
+                <label htmlFor="contrib-unit" className="block text-sm font-medium text-primary mb-1.5">
+                  Unit number (optional)
+                </label>
+                <select
+                  id="contrib-unit"
+                  value={form.unit}
+                  onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
+                  className="study-select w-full"
                 >
-                  {files.map((f, i) => {
-                    const Icon = getFileIcon(f.file.type);
+                  <option value="">All / multiple units</option>
+                  {[1, 2, 3, 4, 5].map((u) => (
+                    <option key={u} value={String(u)}>Unit {u}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Conditional Metadata: Exam Session for PYQs */}
+            {form.type === 'pyq' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                <div>
+                  <label htmlFor="contrib-exam-type" className="block text-sm font-medium text-primary mb-1.5">
+                    Exam type
+                  </label>
+                  <select
+                    id="contrib-exam-type"
+                    value={form.examType}
+                    onChange={(e) => setForm((f) => ({ ...f, examType: e.target.value }))}
+                    className="study-select w-full"
+                  >
+                    <option value="unknown">Unspecified</option>
+                    <option value="regular">Regular</option>
+                    <option value="supply">Supplementary</option>
+                    <option value="mid1">Mid 1</option>
+                    <option value="mid2">Mid 2</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="contrib-exam-month" className="block text-sm font-medium text-primary mb-1.5">
+                    Exam month
+                  </label>
+                  <input
+                    id="contrib-exam-month"
+                    type="text"
+                    placeholder="e.g. July"
+                    value={form.examMonth}
+                    onChange={(e) => setForm((f) => ({ ...f, examMonth: e.target.value }))}
+                    className="study-input"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="contrib-exam-year" className="block text-sm font-medium text-primary mb-1.5">
+                    Exam year
+                  </label>
+                  <input
+                    id="contrib-exam-year"
+                    type="number"
+                    min={2015}
+                    max={2035}
+                    placeholder="e.g. 2024"
+                    value={form.examYear}
+                    onChange={(e) => setForm((f) => ({ ...f, examYear: e.target.value }))}
+                    className="study-input"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="contrib-reg" className="block text-sm font-medium text-primary mb-1.5">
+                    Regulation
+                  </label>
+                  <input
+                    id="contrib-reg"
+                    type="text"
+                    placeholder="e.g. R22"
+                    value={form.regulation}
+                    onChange={(e) => setForm((f) => ({ ...f, regulation: e.target.value }))}
+                    className="study-input uppercase"
+                  />
+                </div>
+              </div>
+            )}
+
+            {form.type === 'youtube' && (
+              <div>
+                <label htmlFor="contrib-yt" className="block text-sm font-medium text-primary mb-1.5">
+                  YouTube URL
+                </label>
+                <input
+                  id="contrib-yt"
+                  type="url"
+                  required
+                  value={form.youtubeUrl}
+                  onChange={(e) => setForm((f) => ({ ...f, youtubeUrl: e.target.value }))}
+                  placeholder="https://www.youtube.com/playlist?list=..."
+                  className="study-input"
+                />
+              </div>
+            )}
+
+            {/* Credit Visibility Option (Finding #30) */}
+            <div className="pt-2 border-t border-border flex flex-wrap items-center justify-between gap-2">
+              <span className="study-meta">How should we credit this upload publicly?</span>
+              <div className="flex items-center gap-3 text-sm">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-primary">
+                  <input
+                    type="radio"
+                    name="creditMode"
+                    value="name"
+                    checked={form.creditMode === 'name'}
+                    onChange={() => setForm((f) => ({ ...f, creditMode: 'name' }))}
+                    className="accent-accent"
+                  />
+                  <span>Show my name</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-primary">
+                  <input
+                    type="radio"
+                    name="creditMode"
+                    value="anonymous"
+                    checked={form.creditMode === 'anonymous'}
+                    onChange={() => setForm((f) => ({ ...f, creditMode: 'anonymous' }))}
+                    className="accent-accent"
+                  />
+                  <span>Anonymous</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Drop Zone */}
+          {form.type !== 'youtube' && (
+            <div className="study-surface p-5 sm:p-6 space-y-4">
+              <h2 className="text-base font-semibold text-primary">Files</h2>
+              <div
+                {...getRootProps()}
+                className={`border-2 border-dashed rounded-study p-6 sm:p-8 text-center cursor-pointer transition-colors ${
+                  isDragActive
+                    ? 'border-accent bg-surface-hover'
+                    : 'border-control-border/60 hover:border-accent hover:bg-surface-hover/60'
+                }`}
+              >
+                <input {...getInputProps()} aria-label="Choose files to upload" />
+                <CloudUpload className="w-8 h-8 text-accent mx-auto mb-2" aria-hidden="true" />
+                <p className="text-sm font-semibold text-primary">
+                  {isDragActive ? 'Drop files to add' : 'Drag and drop files here, or click to browse'}
+                </p>
+                <p className="study-meta mt-1">PDF, JPG, PNG, WebP, or DOCX · Maximum 50 MB per file</p>
+              </div>
+
+              {rejectedErrors.length > 0 && (
+                <div role="alert" className="p-3 rounded-study bg-danger/10 border border-danger/30 text-danger text-sm space-y-1">
+                  <p className="font-semibold">Some files were skipped:</p>
+                  {rejectedErrors.map((err) => (
+                    <p key={err} className="study-meta text-danger">{err}</p>
+                  ))}
+                </div>
+              )}
+
+              {files.length > 0 && (
+                <div className="space-y-2">
+                  {files.map((item) => {
+                    const Icon = getFileIcon(item.file.type);
                     return (
-                      <motion.div
-                        key={i}
-                        initial={{ opacity: 0, x: -8 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        exit={{ opacity: 0, x: -8 }}
-                        className="flex items-center gap-3 p-3 rounded-xl bg-card-custom border border-custom"
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-study bg-background border border-border flex flex-col gap-2"
                       >
-                        <Icon className="w-4 h-4 text-[rgb(var(--accent-hover))] flex-shrink-0" />
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium text-primary truncate">{f.file.name}</div>
-                          <div className="text-xs text-muted-custom">
-                            {(f.file.size / 1024 / 1024).toFixed(2)} MB
+                        <div className="flex items-center gap-3">
+                          <Icon className="w-4 h-4 text-accent flex-shrink-0" aria-hidden="true" />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium text-primary truncate">{item.file.name}</p>
+                            <p className="study-meta tabular-nums">
+                              {(item.file.size / 1024 / 1024).toFixed(2)} MB
+                              {item.status === 'submitted' && ' · Uploaded — pending admin review'}
+                              {item.status === 'uploading' && ' · Uploading…'}
+                              {item.status === 'failed' && ' · Needs attention'}
+                            </p>
                           </div>
+
+                          {item.status === 'uploading' && (
+                            <Loader2 className="w-4 h-4 animate-spin text-accent flex-shrink-0" aria-hidden="true" />
+                          )}
+                          {item.status === 'submitted' && (
+                            <CheckCircle2 className="w-4 h-4 text-success flex-shrink-0" aria-hidden="true" />
+                          )}
+                          {item.status === 'failed' && (
+                            <button
+                              type="button"
+                              onClick={() => uploadQueuedFiles([item.id])}
+                              className="study-action-secondary px-3 text-[13px]"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                              Retry
+                            </button>
+                          )}
+                          {(item.status === 'pending' || item.status === 'failed') && (
+                            <button
+                              type="button"
+                              onClick={() => removeFile(item.id)}
+                              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-study text-secondary hover:text-danger"
+                              aria-label={`Remove ${item.file.name}`}
+                            >
+                              <X className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
-                        {f.status === 'uploading' && <Loader2 className="w-4 h-4 animate-spin text-[rgb(var(--accent-hover))]" />}
-                        {f.status === 'done' && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                        {f.status === 'pending' && (
-                          <button
-                            type="button"
-                            onClick={() => removeFile(i)}
-                            className="p-1 rounded text-muted-custom hover:text-red-400 transition-colors"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
+                        {item.errorMessage && (
+                          <p className="study-meta text-danger pl-7">{item.errorMessage}</p>
                         )}
-                      </motion.div>
+                      </div>
                     );
                   })}
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
+            </div>
+          )}
+
+          {/* Confirmed Destination Summary right above Submit */}
+          <div className="p-3.5 rounded-study bg-background border border-border study-meta">
+            <span className="font-semibold text-primary">Destination: </span>
+            <span>{destinationLabel}</span>
           </div>
-        )}
 
-        {/* Error / Success */}
-        <AnimatePresence>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              className="flex items-center gap-2 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm"
-            >
-              <AlertCircle className="w-4 h-4" /> {error}
-            </motion.div>
+          {formError && (
+            <div role="alert" className="flex items-start gap-2 p-3 rounded-study bg-danger/10 border border-danger/30 text-danger text-sm">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{formError}</span>
+            </div>
           )}
-          {status === 'success' && (
-            <motion.div
-              initial={{ opacity: 0, y: -8 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm"
-            >
-              <CheckCircle2 className="w-4 h-4" /> Upload submitted! Pending admin approval.
-            </motion.div>
-          )}
-        </AnimatePresence>
 
-        <motion.button
-          type="submit"
-          disabled={submitting}
-          whileHover={{ scale: 1.01 }}
-          whileTap={{ scale: 0.99 }}
-          className="w-full py-3 rounded-xl gradient-accent text-white font-semibold flex items-center justify-center gap-2 glow-accent disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-        >
-          {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-          {submitting ? 'Uploading...' : 'Submit Upload'}
-        </motion.button>
-      </motion.form>
+          {summaryMsg && (
+            <div
+              role={summaryVariant === 'error' ? 'alert' : 'status'}
+              className={`flex items-start gap-2 p-3 rounded-study border text-sm ${
+                summaryVariant === 'success'
+                  ? 'bg-success/10 border-success/30 text-success'
+                  : summaryVariant === 'warning'
+                    ? 'bg-warning/10 border-warning/30 text-warning'
+                    : 'bg-danger/10 border-danger/30 text-danger'
+              }`}
+            >
+              {summaryVariant === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <span>{summaryMsg}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button type="submit" disabled={submitting} className="study-action flex-1">
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {submitting
+                  ? 'Submitting...'
+                  : form.type === 'youtube'
+                    ? 'Submit video link'
+                    : 'Submit upload'}
+              </span>
+            </button>
+
+            {failedFiles.length > 0 && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => uploadQueuedFiles(failedFiles.map((f) => f.id))}
+                className="study-action-secondary"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <span>Retry failed ({failedFiles.length})</span>
+              </button>
+            )}
+          </div>
+        </form>
+      )}
     </div>
+  );
+}
+
+export default function ContributePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-3xl mx-auto w-full px-4 py-8 space-y-4">
+          <div className="skeleton h-9 w-56" />
+          <div className="skeleton h-64 w-full rounded-study" />
+        </div>
+      }
+    >
+      <ContributeContent />
+    </Suspense>
   );
 }

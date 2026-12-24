@@ -1,385 +1,657 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
-import {
-  BookOpen, Clock,
-  BookMarked, Crown, X
-} from 'lucide-react';
 import Link from 'next/link';
-import { getBranchFromRollNumber, getBranchLabel } from '@/lib/branch';
-import { getBranchSubjects, ACTIVE_SEM, type Subject } from '@/lib/subjects';
-import { SubjectCard, SubjectCardSkeleton, type SubjectType } from '@/components/ui/SubjectCard';
+import {
+  Search, FileText, Clock, HelpCircle, FlaskConical,
+  BookOpen, Library, Bookmark, ExternalLink, X, ArrowRight,
+  Pin, Settings2, CheckCircle2,
+} from 'lucide-react';
+import {
+  BRANCHES,
+  SEMESTER_META,
+  getSemesterMeta,
+  getSemesterCoverage,
+  groupBranchSubjects,
+} from '@/lib/subjects';
+import { SubjectCard, SubjectCardSkeleton } from '@/components/ui/SubjectCard';
+import { BranchSelect, SemesterSelect } from '@/components/ui/StudySelects';
+import { CoverageBadge } from '@/components/ui/StatusState';
+import { usePreferences, useStudyContext } from '@/components/providers/AppProviders';
+import type { Branch } from '@/types';
 
-interface Session {
-  rollNumber: string;
-  name: string;
-  isAdmin: boolean;
-  isSuperAdmin: boolean;
+interface RecentUploadItem {
+  _id: string;
+  title: string;
+  type: string;
   branch: string;
+  semester: number;
+  subject: string;
+  uploaderDisplayName?: string;
+  createdAt: string;
 }
 
-const container = { hidden: {}, show: { transition: { staggerChildren: 0.05 } } };
-
-function pluralStudents(count: number): string {
-  return `${count} student${count !== 1 ? 's' : ''}`;
+interface Contributor {
+  id: string;
+  name: string;
+  branch: string;
+  count: number;
 }
 
 export default function DashboardPage() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [userCount, setUserCount] = useState<number | null>(null);
-  const [topContributors, setTopContributors] = useState<any[]>([]);
-  const [statsLoading, setStatsLoading] = useState(true);
+  const {
+    session,
+    sessionLoaded,
+    preferences,
+    prefsLoaded,
+    updateAcademicTerm,
+    updateElectives,
+    togglePin,
+    isPinned,
+  } = usePreferences();
+  const { openSearch, setStudyContext } = useStudyContext();
+
+  const [editingTerm, setEditingTerm] = useState(false);
+  const [showAllElectives, setShowAllElectives] = useState(false);
+  const [shortcutHint, setShortcutHint] = useState('Ctrl+K');
   const [showResolvedBanner, setShowResolvedBanner] = useState(false);
+  const [recentUploads, setRecentUploads] = useState<RecentUploadItem[]>([]);
+  const [contributors, setContributors] = useState<Contributor[]>([]);
+  const [statsLoading, setStatsLoading] = useState(true);
 
-  const checkNotifications = async () => {
-    try {
-      const res = await fetch('/api/notifications');
-      if (res.ok) {
-        const data = await res.json();
-        const unread = (data.notifications ?? []).filter((n: any) => !n.isRead);
-        setShowResolvedBanner(unread.length > 0);
+  useEffect(() => {
+    const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
+    setShortcutHint(isMac ? '⌘K' : 'Ctrl+K');
+  }, []);
+
+  const homeBranch = preferences.academicBranch || session?.branch || 'CSE-AIML';
+  const homeSem = preferences.academicSemester;
+  const homeSemMeta = getSemesterMeta(homeSem);
+  const coverage = getSemesterCoverage(homeBranch, homeSem);
+  const grouped = groupBranchSubjects(homeBranch, homeSem);
+
+  useEffect(() => {
+    setStudyContext({ branch: homeBranch, semester: homeSem });
+  }, [homeBranch, homeSem, setStudyContext]);
+
+  useEffect(() => {
+    const checkNotifications = async () => {
+      try {
+        const res = await fetch('/api/notifications');
+        if (res.ok) {
+          const data = await res.json();
+          setShowResolvedBanner((data.notifications ?? []).some((n: { isRead?: boolean }) => !n.isRead));
+        }
+      } catch {
+        // silent
       }
-    } catch (err) {
-      console.error('[Dashboard Notifications Error]', err);
-    }
-  };
-
-  useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        setSession(data);
-        setLoading(false);
-      })
-      .catch(() => {
-        setSession(null);
-        setLoading(false);
-      });
-  }, []);
-
-  useEffect(() => {
-    checkNotifications();
-
-    const handleUpdate = () => {
-      checkNotifications();
     };
-    window.addEventListener('notifications-updated', handleUpdate);
-    return () => window.removeEventListener('notifications-updated', handleUpdate);
+    checkNotifications();
+    window.addEventListener('notifications-updated', checkNotifications);
+    return () => window.removeEventListener('notifications-updated', checkNotifications);
   }, []);
 
-  const handleBannerClick = async () => {
+  useEffect(() => {
+    Promise.allSettled([
+      fetch('/api/stats').then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/resources?recent=true&limit=5').then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([statsRes, recentRes]) => {
+        if (statsRes.status === 'fulfilled' && statsRes.value?.topContributors) {
+          setContributors(statsRes.value.topContributors.filter((c: Contributor) => c.count > 0));
+        }
+        if (recentRes.status === 'fulfilled' && recentRes.value?.resources) {
+          setRecentUploads(recentRes.value.resources);
+        }
+      })
+      .finally(() => setStatsLoading(false));
+  }, []);
+
+  const handleDismissBanner = async () => {
+    setShowResolvedBanner(false);
     try {
       await fetch('/api/notifications', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      setShowResolvedBanner(false);
       window.dispatchEvent(new Event('notifications-updated'));
-    } catch (err) {
-      console.error(err);
+    } catch {
+      // silent
     }
   };
 
-  useEffect(() => {
-    const fetchStats = () => {
-      fetch('/api/stats')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) {
-            setUserCount(data.totalUsers);
-            // Hide initially, show top contributors only when contributions are > 0
-            const activeContributors = (data.topContributors ?? []).filter((c: any) => c.count > 0);
-            setTopContributors(activeContributors);
-          }
-        })
-        .catch((err) => console.error('[Dashboard stats fetch error]', err))
-        .finally(() => setStatsLoading(false));
-    };
-
-    fetchStats();
-    const interval = setInterval(fetchStats, 10000);
-    return () => clearInterval(interval);
-  }, []);
-
-  if (loading) {
+  if (!sessionLoaded || !prefsLoaded) {
     return (
-      <div className="px-4 sm:px-6 md:px-8 py-8 space-y-8 animate-pulse">
-        <div className="space-y-3">
-          <div className="skeleton h-4 w-32 rounded" />
-          <div className="skeleton h-10 w-64 rounded-xl" />
-          <div className="skeleton h-5 w-48 rounded" />
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="skeleton h-32 rounded-2xl" />
-          <div className="skeleton h-32 rounded-2xl" />
-          <div className="skeleton h-32 rounded-2xl" />
-        </div>
-        <div className="space-y-4">
-          <div className="skeleton h-6 w-48 rounded" />
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <SubjectCardSkeleton />
-            <SubjectCardSkeleton />
-            <SubjectCardSkeleton />
-            <SubjectCardSkeleton />
-          </div>
+      <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        <div className="skeleton h-12 w-full max-w-2xl rounded-study" />
+        <div className="skeleton h-20 w-full rounded-study" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <SubjectCardSkeleton />
+          <SubjectCardSkeleton />
+          <SubjectCardSkeleton />
         </div>
       </div>
     );
   }
 
-  // Fallback default if not signed in or rollNumber is missing
-  const rollNumber = session?.rollNumber ?? '24911A66J6';
-  const name = session?.name ?? 'Guest Student';
-  const branch = session?.branch ?? getBranchFromRollNumber(rollNumber);
-  const branchLabel = getBranchLabel(branch);
+  const displayedPE = grouped?.pe.length
+    ? showAllElectives || !preferences.selectedPE
+      ? grouped.pe
+      : grouped.pe.filter((s) => s.id === preferences.selectedPE)
+    : [];
 
-  const subjects = getBranchSubjects(branch, ACTIVE_SEM) ?? getBranchSubjects('CSE-AIML', ACTIVE_SEM)!;
+  const displayedOE = grouped?.oe.length
+    ? showAllElectives || !preferences.selectedOE
+      ? grouped.oe
+      : grouped.oe.filter((s) => s.id === preferences.selectedOE)
+    : [];
 
-  // Other branches list for exploration
-  const OTHER_BRANCHES = [
-    { id: 'CSE', label: 'Computer Science' },
-    { id: 'CSE-AIML', label: 'Artifical Intelligence & Machine Learning' },
-    { id: 'CSE-DS', label: 'Data Science' },
-    { id: 'IT', label: 'Information Technology' },
-  ].filter((b) => b.id !== branch);
+  const quickAccessLinks = [
+    { label: 'Notes', icon: FileText, href: `/library?branch=${homeBranch}&semester=${homeSem}&tab=notes` },
+    { label: 'Past papers', icon: Clock, href: `/library?branch=${homeBranch}&semester=${homeSem}&tab=pyq` },
+    { label: 'Question banks', icon: HelpCircle, href: `/library?branch=${homeBranch}&semester=${homeSem}&tab=qbank` },
+    { label: 'Labs', icon: FlaskConical, href: `#labs-section`, local: true },
+    { label: 'Syllabus', icon: BookOpen, href: `/library?branch=${homeBranch}&semester=${homeSem}&tab=syllabus` },
+    { label: 'Textbooks', icon: Library, href: `/library?branch=${homeBranch}&semester=${homeSem}&tab=textbook` },
+    { label: 'Saved', icon: Bookmark, href: '/saved' },
+  ];
 
   return (
-    <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-8 md:py-10 max-w-7xl mx-auto space-y-6 sm:space-y-8">
-      {/* Dynamic Resolution Banner */}
+    <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-7">
+      {/* Resolved Notification Banner */}
       {showResolvedBanner && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          onClick={handleBannerClick}
-          className="flex items-center justify-between p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm cursor-pointer hover:bg-emerald-500/15 transition-all shadow-lg shadow-emerald-500/5 group"
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 p-3.5 rounded-study bg-success/10 border border-success/30 text-success text-sm"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <span role="img" aria-label="celebrate" className="text-base flex-shrink-0">🎉</span>
-            <span className="font-semibold truncate">
-              Your reported issue has been resolved! Click to view.
-            </span>
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+            <span className="font-medium">An issue you reported has been resolved.</span>
           </div>
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowResolvedBanner(false);
-            }}
-            className="p-1.5 rounded-lg hover:bg-emerald-500/20 text-emerald-400/70 hover:text-emerald-400 transition-colors focus:outline-none"
-            aria-label="Dismiss banner"
+            type="button"
+            onClick={handleDismissBanner}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study hover:bg-success/15 text-success flex-shrink-0"
+            aria-label="Dismiss notification banner"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
-        </motion.div>
+        </div>
       )}
 
-      {/* Personalized Header */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-        className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 sm:p-6 md:p-8 rounded-2xl sm:rounded-3xl glass-strong border border-custom relative overflow-hidden"
-      >
-        <div className="space-y-1.5 z-10">
-          <div className="flex items-center gap-2 text-eyebrow text-[rgb(var(--accent-hover))]">
-            <Clock className="w-3.5 h-3.5" />
-            <span>Welcome back</span>
-          </div>
-          <h1 className="text-page-h1">
-            Hello, <span className="font-black">{name}</span>
-          </h1>
-          <p className="text-body md:text-base font-medium flex flex-wrap items-center gap-1.5 mt-0.5">
-            <span>Roll Number:</span>
-            <span className="font-mono text-[rgb(var(--accent-hover))] bg-[rgb(var(--accent)_/_0.1)] px-2 py-0.5 rounded-lg border border-[rgb(var(--accent)_/_0.15)] text-xs">
-              {rollNumber}
-            </span>
-            {userCount !== null && (
-              <span className="text-xs font-semibold text-[rgb(var(--accent-emerald))] ml-0 md:ml-3 flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-[rgb(var(--accent-emerald))]" />
-                <span>{pluralStudents(userCount)} joined</span>
-              </span>
-            )}
-          </p>
-        </div>
-
-        {/* Branch Indicator Badge */}
-        <div className="z-10 flex flex-col items-start md:items-end gap-1 flex-shrink-0">
-          <span className="text-eyebrow">Current Branch</span>
-          <div className="px-3 py-2 rounded-2xl gradient-accent text-white font-bold text-sm shadow-lg">
-            {branchLabel}
-          </div>
-          <span className="text-xs font-semibold text-[rgb(var(--accent-emerald))] mt-1 flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-[rgb(var(--accent-emerald))] animate-pulse" />
-            Semester {ACTIVE_SEM} Active
+      {/* 1. Global Search First */}
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={openSearch}
+          className="w-full min-h-[52px] px-4 rounded-study bg-surface border border-control-border/65 hover:border-accent flex items-center gap-3 text-left transition-colors cursor-pointer"
+          aria-label="Search subjects, past papers, notes, or labs"
+        >
+          <Search className="w-5 h-5 text-secondary flex-shrink-0" aria-hidden="true" />
+          <span className="flex-1 text-base text-secondary truncate">
+            Search subjects or papers (e.g. DBMS PYQs, CN Unit 2, DM)
           </span>
-        </div>
-      </motion.div>
+          <kbd className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-background border border-border text-[12px] font-mono text-secondary flex-shrink-0">
+            {shortcutHint}
+          </kbd>
+        </button>
 
-      {/* Subjects — split into Core Theory / PE / OE / Lab */}
-      {(() => {
-        /** Classify a theory subject by its id prefix */
-        function classifySubject(s: Subject): SubjectType {
-          if (s.id.startsWith('PE-')) return 'pe';
-          if (s.id.startsWith('OE-')) return 'oe';
-          return 'theory';
-        }
-
-        const coreTheory = subjects.theory.filter((s) => classifySubject(s) === 'theory');
-        const peSubjects = subjects.theory.filter((s) => classifySubject(s) === 'pe');
-        const oeSubjects = subjects.theory.filter((s) => classifySubject(s) === 'oe');
-        const labSubjects = subjects.lab ?? [];
-
-        const totalCount = subjects.theory.length + labSubjects.length;
-
-        type SectionDef = {
-          key: string;
-          title: string;
-          icon: string;
-          items: Subject[];
-          type: SubjectType;
-        };
-
-        const sections: SectionDef[] = [
-          { key: 'theory', title: 'Theory',                  icon: '📖', items: coreTheory, type: 'theory' as SubjectType },
-          { key: 'pe',     title: 'Professional Electives',  icon: '🎯', items: peSubjects, type: 'pe' as SubjectType     },
-          { key: 'oe',     title: 'Open Electives',          icon: '🌐', items: oeSubjects, type: 'oe' as SubjectType     },
-          { key: 'lab',    title: 'Lab Subjects',            icon: '🧪', items: labSubjects, type: 'lab' as SubjectType   },
-        ].filter((s) => s.items.length > 0);
-
-        return (
-          <div className="space-y-6">
-            {/* Header */}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <BookMarked className="w-5 h-5 text-[rgb(var(--accent-hover))]" />
-                <h2 className="text-section">Your Subjects (Semester {ACTIVE_SEM})</h2>
-              </div>
-              <span className="text-xs text-muted-custom bg-card-custom px-2.5 py-1 rounded-full border border-custom font-semibold">
-                {totalCount} Total
-              </span>
+        {/* 2. Current Branch & Saved Academic Semester Header */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-border">
+          <div className="min-w-0">
+            <h1 className="study-title">
+              {session?.name ? `${session.name.split(' ')[0]}'s study hub` : 'Study hub'}
+            </h1>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-secondary">
+              <span className="font-medium text-primary">{homeBranch}</span>
+              <span aria-hidden="true">·</span>
+              <span>{homeSemMeta.fullLabel}</span>
+              <CoverageBadge status={coverage.status} label={coverage.label} />
             </div>
+          </div>
 
-            {/* Each section */}
-            {sections.map((section) => (
-              <div key={section.key} className="space-y-3">
-                {/* Section sub-header */}
-                <div className="flex items-center gap-2">
-                  <span className="text-base leading-none">{section.icon}</span>
-                  <h3 className="text-sm font-semibold text-secondary uppercase tracking-wider">
-                    {section.title}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-full bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-xs font-semibold">
-                    {section.items.length}
-                  </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingTerm((v) => !v)}
+              className="study-action-secondary"
+              aria-expanded={editingTerm}
+            >
+              <Settings2 className="w-4 h-4" aria-hidden="true" />
+              <span>Change my semester</span>
+            </button>
+            <Link href="/library" className="study-action">
+              <span>Browse all semesters</span>
+            </Link>
+          </div>
+        </div>
+
+        {/* Inline Saved Term Editor (keeps browsing completely separate!) */}
+        {editingTerm && (
+          <div className="study-surface p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-primary">My academic semester</h2>
+                <p className="study-meta mt-0.5">
+                  This sets your dashboard default. To check an older paper without changing your profile, use Study library instead.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTerm(false)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study text-secondary hover:text-primary hover:bg-surface-hover"
+                aria-label="Close semester editor"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl">
+              <BranchSelect
+                id="home-branch-select"
+                label="My branch"
+                value={homeBranch}
+                onChange={(b) => updateAcademicTerm(b as Branch, homeSem)}
+                showFullLabelBelow
+              />
+              <SemesterSelect
+                id="home-semester-select"
+                label="My academic semester"
+                branch={homeBranch}
+                value={homeSem}
+                onChange={(s) => updateAcademicTerm(homeBranch, s)}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. Continue Studying (Recently Opened Resources) */}
+      {preferences.recentResources.length > 0 && (
+        <section aria-labelledby="continue-heading" className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="continue-heading" className="study-section-title">Continue studying</h2>
+            <Link href="/saved" className="text-sm font-medium text-accent hover:underline min-h-[44px] inline-flex items-center">
+              View all
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {preferences.recentResources.slice(0, 3).map((item) => (
+              <a
+                key={item.key}
+                href={item.viewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="study-surface-interactive p-4 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="study-file-title line-clamp-2">{item.title}</p>
+                  <p className="study-meta mt-1 truncate">
+                    {item.subjectLabel} · {item.branch} · {SEMESTER_META[item.semester]?.code ?? `Sem ${item.semester}`}
+                    {item.size ? ` · ${item.size}` : ''}
+                  </p>
                 </div>
+                <ExternalLink className="w-4 h-4 text-accent flex-shrink-0 mt-1" aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
 
-                {/* Grid */}
-                <motion.div
-                  variants={container}
-                  initial="hidden"
-                  animate="show"
-                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+      {/* 4. Quick Access Strip */}
+      <section aria-labelledby="quick-access-heading" className="space-y-3">
+        <h2 id="quick-access-heading" className="sr-only">Quick access</h2>
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap">
+          {quickAccessLinks.map((q) => {
+            if (q.local && !grouped?.lab.length) return null;
+            return (
+              <Link
+                key={q.label}
+                href={q.href}
+                className="inline-flex items-center gap-2 px-3.5 min-h-[44px] rounded-study bg-surface border border-border hover:border-accent hover:bg-surface-hover text-sm font-medium text-primary whitespace-nowrap flex-shrink-0 transition-colors"
+              >
+                <q.icon className="w-4 h-4 text-accent" aria-hidden="true" />
+                <span>{q.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 5. My Subjects (Separated cleanly into Theory / PE / OE / Labs with top jump chips) */}
+      <section aria-labelledby="my-subjects-heading" className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h2 id="my-subjects-heading" className="study-section-title">
+            My subjects ({homeSemMeta.shortLabel})
+          </h2>
+          {grouped && grouped.lab.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="#theory-section"
+                className="px-3 min-h-[36px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-secondary hover:text-primary"
+              >
+                Theory ({grouped.theory.length})
+              </a>
+              {(grouped.pe.length > 0 || grouped.oe.length > 0) && (
+                <a
+                  href="#electives-section"
+                  className="px-3 min-h-[36px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-secondary hover:text-primary"
                 >
-                  {section.items.map((s, i) => (
+                  Electives ({grouped.pe.length + grouped.oe.length})
+                </a>
+              )}
+              <a
+                href="#labs-section"
+                className="px-3 min-h-[36px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-accent"
+              >
+                Labs ({grouped.lab.length})
+              </a>
+            </div>
+          )}
+        </div>
+
+        {!grouped ? (
+          <div className="study-surface p-6 space-y-3">
+            <h3 className="text-base font-semibold text-primary">
+              No subjects published for {homeBranch} {homeSemMeta.fullLabel} yet
+            </h3>
+            <p className="study-meta text-sm">
+              You can browse available semesters right now without changing your saved academic semester.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Link href={`/branch/${homeBranch}/semester/4`} className="study-action-secondary">
+                Browse 2-2 (Sem 4)
+              </Link>
+              <Link href={`/branch/${homeBranch}/semester/5`} className="study-action-secondary">
+                Browse 3-1 (Sem 5)
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Core Theory */}
+            {grouped.theory.length > 0 && (
+              <div id="theory-section" className="space-y-3 scroll-mt-20">
+                <h3 className="text-sm font-semibold text-secondary">
+                  Core theory ({grouped.theory.length})
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {grouped.theory.map((s) => (
                     <SubjectCard
                       key={s.id}
                       id={s.id}
                       label={s.label}
                       short={s.short}
-                      branch={branch}
-                      semester={ACTIVE_SEM}
-                      type={section.type}
-                      index={i + 1}
+                      branch={homeBranch}
+                      semester={homeSem}
+                      type="theory"
+                      compact
+                      pinned={isPinned(s.id, homeBranch, homeSem)}
+                      onTogglePin={() =>
+                        togglePin({ id: s.id, label: s.label, short: s.short, branch: homeBranch, semester: homeSem })
+                      }
                     />
                   ))}
-                </motion.div>
+                </div>
               </div>
-            ))}
-          </div>
-        );
-      })()}
+            )}
 
-      {/* Top Batch Contributors */}
-      {(statsLoading || topContributors.length > 0) && (
-        <div className="space-y-4 pt-2 max-w-5xl">
-          <div className="flex items-center gap-2">
-            <Crown className="w-5 h-5 text-[rgb(var(--accent-hover))]" />
-            <h2 className="text-section">Top Batch Contributors</h2>
-          </div>
-          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 justify-start">
-            {statsLoading ? (
-              Array.from({ length: 3 }).map((_, i) => (
-                <div key={i} className="card p-5 space-y-3">
-                  <div className="skeleton w-10 h-10 rounded-full mx-auto" />
-                  <div className="skeleton h-4 w-3/4 mx-auto rounded" />
-                  <div className="skeleton h-3 w-1/2 mx-auto rounded" />
-                </div>
-              ))
-            ) : (
-              <>
-            {topContributors.map((c, i) => (
-              <motion.div
-                key={c.rollNumber}
-                whileHover={{ y: -3, scale: 1.01 }}
-                className="card-hover p-5 text-center relative overflow-hidden bg-card-custom/40 flex flex-col justify-between"
-              >
-                {/* Ranking badge */}
-                <div className="absolute top-2 left-2 text-[10px] font-mono font-bold text-muted-custom bg-card-custom px-2 py-0.5 rounded-full border border-custom">
-                  #{i + 1}
-                </div>
-                
-                <div className="my-3 space-y-2.5">
-                  <div className="w-10 h-10 rounded-full gradient-accent flex items-center justify-center text-white font-extrabold mx-auto text-sm shadow-md">
-                    {c.name.charAt(0).toUpperCase()}
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-primary text-sm truncate" title={c.name}>{c.name}</h4>
-                    <p className="text-[10px] text-muted-custom font-mono">{c.rollNumber}</p>
-                  </div>
+            {/* Electives with personal PE / OE selection */}
+            {(grouped.pe.length > 0 || grouped.oe.length > 0) && (
+              <div id="electives-section" className="space-y-4 scroll-mt-20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-secondary">Electives</h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllElectives((v) => !v)}
+                    className="text-sm font-medium text-accent hover:underline cursor-pointer min-h-[36px] px-1"
+                    aria-pressed={showAllElectives}
+                  >
+                    {showAllElectives ? 'Show my selected electives' : 'See all electives'}
+                  </button>
                 </div>
 
-                <div className="mt-2 pt-2.5 border-t border-custom text-xs">
-                  <span className="text-[rgb(var(--accent-hover))] font-bold">{c.count}</span>{' '}
-                  <span className="text-secondary font-medium">{c.count === 1 ? 'contribution' : 'contributions'}</span>
+                {/* Personal PE & OE Pickers */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
+                  {grouped.pe.length > 0 && (
+                    <div>
+                      <label htmlFor="select-pe" className="block study-meta font-medium mb-1">
+                        My professional elective (PE)
+                      </label>
+                      <select
+                        id="select-pe"
+                        value={preferences.selectedPE}
+                        onChange={(e) => updateElectives({ selectedPE: e.target.value })}
+                        className="study-select w-full"
+                      >
+                        <option value="">All professional electives</option>
+                        {grouped.pe.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label} ({s.short})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {grouped.oe.length > 0 && (
+                    <div>
+                      <label htmlFor="select-oe" className="block study-meta font-medium mb-1">
+                        My open elective (OE)
+                      </label>
+                      <select
+                        id="select-oe"
+                        value={preferences.selectedOE}
+                        onChange={(e) => updateElectives({ selectedOE: e.target.value })}
+                        className="study-select w-full"
+                      >
+                        <option value="">All open electives</option>
+                        {grouped.oe.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label} ({s.short})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
-              </motion.div>
-            ))}
-            {Array.from({ length: Math.max(0, 3 - topContributors.length) }).map((_, i) => (
-              <div
-                key={`placeholder-${i}`}
-                className="p-5 text-center rounded-xl border-2 border-dashed border-custom flex flex-col items-center justify-center min-h-[160px] opacity-50"
-              >
-                <div className="w-10 h-10 rounded-full bg-card-custom border border-custom flex items-center justify-center text-muted-custom mb-2">
-                  <span className="text-lg">?</span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {displayedPE.map((s) => (
+                    <SubjectCard
+                      key={s.id}
+                      id={s.id}
+                      label={s.label}
+                      short={s.short}
+                      branch={homeBranch}
+                      semester={homeSem}
+                      type="pe"
+                      compact
+                      pinned={isPinned(s.id, homeBranch, homeSem)}
+                      onTogglePin={() =>
+                        togglePin({ id: s.id, label: s.label, short: s.short, branch: homeBranch, semester: homeSem })
+                      }
+                    />
+                  ))}
+                  {displayedOE.map((s) => (
+                    <SubjectCard
+                      key={s.id}
+                      id={s.id}
+                      label={s.label}
+                      short={s.short}
+                      branch={homeBranch}
+                      semester={homeSem}
+                      type="oe"
+                      compact
+                      pinned={isPinned(s.id, homeBranch, homeSem)}
+                      onTogglePin={() =>
+                        togglePin({ id: s.id, label: s.label, short: s.short, branch: homeBranch, semester: homeSem })
+                      }
+                    />
+                  ))}
                 </div>
-                <p className="text-xs text-muted-custom font-medium">Open spot</p>
-                <p className="text-[10px] text-muted-custom mt-0.5">Contribute to rank up</p>
               </div>
-            ))}
-              </>
+            )}
+
+            {/* Labs */}
+            {grouped.lab.length > 0 && (
+              <div id="labs-section" className="space-y-3 scroll-mt-20">
+                <h3 className="text-sm font-semibold text-secondary">
+                  Laboratories ({grouped.lab.length})
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {grouped.lab.map((s) => (
+                    <SubjectCard
+                      key={s.id}
+                      id={s.id}
+                      label={s.label}
+                      short={s.short}
+                      branch={homeBranch}
+                      semester={homeSem}
+                      type="lab"
+                      compact
+                      pinned={isPinned(s.id, homeBranch, homeSem)}
+                      onTogglePin={() =>
+                        togglePin({ id: s.id, label: s.label, short: s.short, branch: homeBranch, semester: homeSem })
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
             )}
           </div>
+        )}
+      </section>
+
+      {/* 6. Also Studying (Pinned Cross-Semester / Cross-Branch Subjects — neutral wording!) */}
+      <section aria-labelledby="also-studying-heading" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Pin className="w-4 h-4 text-accent" aria-hidden="true" />
+            <h2 id="also-studying-heading" className="study-section-title">Also studying</h2>
+          </div>
+          <Link href="/library" className="text-sm font-medium text-accent hover:underline min-h-[44px] inline-flex items-center">
+            Find another subject
+          </Link>
         </div>
+
+        {preferences.pinnedSubjects.length === 0 ? (
+          <div className="study-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="study-meta text-sm">
+              Pin any subject from another semester or branch to keep it right here alongside your current subjects.
+            </p>
+            <Link href={`/branch/${homeBranch}/semester/4`} className="study-action-secondary flex-shrink-0">
+              Browse Sem 4 (2-2)
+            </Link>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {preferences.pinnedSubjects.map((p) => (
+              <SubjectCard
+                key={`${p.branch}:${p.semester}:${p.id}`}
+                id={p.id}
+                label={p.label}
+                short={p.short || p.id}
+                branch={p.branch}
+                semester={p.semester}
+                type={p.id.toLowerCase().endsWith('-lab') ? 'lab' : p.id.startsWith('PE-') ? 'pe' : p.id.startsWith('OE-') ? 'oe' : 'theory'}
+                showBranch
+                showSemester
+                compact
+                pinned
+                onTogglePin={() => togglePin(p)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 7. Recently Uploaded (Verified Approved Resources) */}
+      {recentUploads.length > 0 && (
+        <section aria-labelledby="recent-uploads-heading" className="space-y-3">
+          <h2 id="recent-uploads-heading" className="study-section-title">Recently uploaded</h2>
+          <div className="study-surface divide-y divide-border overflow-hidden">
+            {recentUploads.map((r) => (
+              <Link
+                key={r._id}
+                href={`/subject/${encodeURIComponent(r.subject)}?branch=${encodeURIComponent(r.branch)}&semester=${r.semester}&tab=${encodeURIComponent(r.type)}`}
+                className="flex items-center justify-between gap-3 p-4 hover:bg-surface-hover transition-colors"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="study-file-title line-clamp-1">{r.title}</p>
+                  <p className="study-meta mt-0.5 truncate">
+                    {r.subject} · {r.branch} · {SEMESTER_META[r.semester]?.shortLabel ?? `Sem ${r.semester}`}
+                    {r.uploaderDisplayName ? ` · By ${r.uploaderDisplayName}` : ''}
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-secondary flex-shrink-0" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+        </section>
       )}
 
-      {/* Explore Other Branches Section */}
-      <div className="p-6 rounded-3xl glass-strong border border-custom flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h3 className="font-bold text-sm text-primary">Need to browse materials from another branch?</h3>
-          <p className="text-xs text-secondary mt-0.5">Explore files, playlists, and question banks for different departments</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {OTHER_BRANCHES.map((b) => (
-            <Link key={b.id} href={`/branch/${b.id}`}>
-              <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-card-custom hover:bg-[rgb(var(--accent)_/_0.1)] border border-custom hover:border-[rgb(var(--accent)_/_0.3)] text-secondary hover:text-[rgb(var(--accent-hover))] transition-all cursor-pointer">
-                {b.label}
-              </span>
+      {/* 8. Browse All Branches (includes student's own branch too!) + Top Contributors */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 pt-2">
+        <section aria-labelledby="branches-heading" className="lg:col-span-2 study-surface p-5 space-y-3">
+          <h2 id="branches-heading" className="text-base font-semibold text-primary">
+            Explore branches
+          </h2>
+          <p className="study-meta text-sm">
+            Switch between all computing departments anytime without changing your saved semester.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+            {BRANCHES.map((b) => (
+              <Link
+                key={b.id}
+                href={`/branch/${b.id}`}
+                className="min-h-[48px] px-3.5 py-2.5 rounded-study border border-border hover:border-accent hover:bg-surface-hover flex items-center justify-between gap-2 transition-colors"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-primary">{b.short}</p>
+                  <p className="study-meta truncate">{b.label}</p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-secondary flex-shrink-0" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <section aria-labelledby="contributors-heading" className="study-surface p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="contributors-heading" className="text-base font-semibold text-primary">
+              Top contributors
+            </h2>
+            <Link href="/contribute" className="text-[13px] font-medium text-accent hover:underline">
+              Contribute
             </Link>
-          ))}
-        </div>
+          </div>
+          {statsLoading ? (
+            <div className="space-y-2.5">
+              <div className="skeleton h-10 w-full" />
+              <div className="skeleton h-10 w-full" />
+              <div className="skeleton h-10 w-full" />
+            </div>
+          ) : contributors.length === 0 ? (
+            <p className="study-meta text-sm">
+              Share notes or past papers to help classmates and appear here.
+            </p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {contributors.map((c) => (
+                <li key={c.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-primary truncate">{c.name}</p>
+                    <p className="study-meta">{c.branch}</p>
+                  </div>
+                  <span className="text-sm font-semibold text-accent tabular-nums flex-shrink-0">
+                    {c.count}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
     </div>
   );

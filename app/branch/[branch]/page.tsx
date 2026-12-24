@@ -1,103 +1,116 @@
 'use client';
 
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { motion } from 'framer-motion';
-import { ChevronRight, BookOpen, Clock } from 'lucide-react';
-
-import { ACTIVE_SEM, getBranchSubjects } from '@/lib/subjects';
-
-const BRANCH_META: Record<string, { label: string }> = {
-  'CSE':      { label: 'Computer Science Engineering' },
-  'CSE-AIML': { label: 'CSE — AI & Machine Learning' },
-  'CSE-DS':   { label: 'CSE — Data Science' },
-  'IT':       { label: 'Information Technology' },
-};
-
-const SEM_LABELS: Record<number, string> = {
-  1: '1st Sem', 2: '2nd Sem', 3: '3rd Sem', 4: '4th Sem',
-  5: '5th Sem', 6: '6th Sem', 7: '7th Sem', 8: '8th Sem',
-};
-
-const container = { hidden: {}, show: { transition: { staggerChildren: 0.06 } } };
-const item = {
-  hidden: { opacity: 0, scale: 0.92, y: 12 },
-  show:   { opacity: 1, scale: 1,    y: 0,  transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } },
-};
+import { ChevronRight, RotateCcw } from 'lucide-react';
+import {
+  getBranchCoverageSummary,
+  getSemesterCoverage,
+  getSemesterMeta,
+} from '@/lib/subjects';
+import { getBranchLabel } from '@/lib/branch';
+import { BranchSelect } from '@/components/ui/StudySelects';
+import { CoverageBadge } from '@/components/ui/StatusState';
+import { usePreferences } from '@/components/providers/AppProviders';
 
 export default function BranchPage() {
   const { branch } = useParams<{ branch: string }>();
-  const meta = BRANCH_META[branch] ?? { label: branch };
+  const router = useRouter();
+  const { preferences } = usePreferences();
+
+  const decodedBranch = decodeURIComponent(branch || 'CSE-AIML');
+  const summary = getBranchCoverageSummary(decodedBranch);
+  const homeSemMeta = getSemesterMeta(preferences.academicSemester);
 
   return (
-    <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-10">
+    <div className="max-w-5xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
       {/* Breadcrumb */}
-      <motion.div
-        initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-        className="flex items-center gap-2 text-xs text-muted-custom mb-6 flex-wrap"
-      >
-        <Link href="/dashboard" className="hover:text-primary transition-colors">Dashboard</Link>
-        <ChevronRight className="w-3 h-3" />
-        <span className="text-primary font-medium">{branch}</span>
-      </motion.div>
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 study-meta flex-wrap">
+        <Link href="/dashboard" className="hover:text-accent">Dashboard</Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <Link href="/library" className="hover:text-accent">Library</Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <span className="text-primary font-medium">{decodedBranch}</span>
+      </nav>
 
-      {/* Header */}
-      <motion.div initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} className="mb-10">
-        <div className="inline-block px-3 py-1 rounded-full text-xs font-bold text-white gradient-accent mb-3">
-          {branch}
+      {/* Header + Branch Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-border">
+        <div className="min-w-0">
+          <h1 className="study-title">{getBranchLabel(decodedBranch)}</h1>
+          <p className="study-meta text-sm mt-1">
+            {summary.summaryText}. Select any semester below without changing your saved term ({homeSemMeta.shortLabel}).
+          </p>
         </div>
-        <h1 className="text-page-h1">{meta.label}</h1>
-        <p className="text-secondary mt-1">
-          Semesters 4 & 5 are available — other semesters coming soon
-        </p>
-      </motion.div>
 
-      {/* Semester grid */}
-      <motion.div
-        variants={container} initial="hidden" animate="show"
-        className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 sm:gap-5"
-      >
-        {Array.from({ length: 8 }, (_, i) => i + 1).map((sem) => {
-          const hasSubjects = !!getBranchSubjects(branch, sem);
-          const isActive = sem === 4 || sem === 5 || hasSubjects;
-          return (
-            <motion.div key={sem} variants={item}>
-              {isActive ? (
-                <Link href={`/branch/${branch}/semester/${sem}`}>
-                  <motion.div
-                    whileHover={{ y: -2 }}
-                    whileTap={{ scale: 0.98 }}
-                    className="card-hover p-4 sm:p-6 cursor-pointer text-center group relative overflow-hidden"
-                  >
-                    <div className="w-14 h-14 rounded-2xl gradient-accent flex items-center justify-center mx-auto mb-4 text-white font-bold text-xl shadow-lg">
-                      {sem}
-                    </div>
-                    <div className="font-semibold text-primary text-sm">{SEM_LABELS[sem]}</div>
-                    <div className="flex items-center justify-center gap-1 mt-2 text-xs text-[rgb(var(--accent-hover))] font-medium">
-                      <BookOpen className="w-3 h-3" />
-                      View subjects
-                    </div>
-                    <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-[rgb(var(--accent-emerald)_/_0.15)] text-[rgb(var(--accent-emerald))] text-[9px] font-bold uppercase tracking-wide">
-                      Live
-                    </span>
-                  </motion.div>
-                </Link>
-              ) : (
-                <div className="card p-4 sm:p-6 text-center opacity-45 cursor-not-allowed select-none">
-                  <div className="w-14 h-14 rounded-2xl bg-zinc-700/40 flex items-center justify-center mx-auto mb-4 text-zinc-600 font-bold text-xl">
-                    {sem}
+        <div className="flex flex-wrap items-center gap-2">
+          <BranchSelect
+            id="branch-page-switcher"
+            label="Switch branch"
+            value={decodedBranch}
+            onChange={(b) => router.push(`/branch/${encodeURIComponent(b)}`)}
+            className="w-36"
+          />
+          <Link
+            href={`/branch/${encodeURIComponent(preferences.academicBranch)}/semester/${preferences.academicSemester}`}
+            className="study-action-secondary"
+          >
+            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            <span>My semester</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Semester Grid (accurate coverage per term — zero fake Live badges!) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => {
+          const meta = getSemesterMeta(sem);
+          const cov = getSemesterCoverage(decodedBranch, sem);
+          const isOpen = cov.status !== 'coming_soon';
+          const isHome = decodedBranch === preferences.academicBranch && sem === preferences.academicSemester;
+
+          if (!isOpen) {
+            return (
+              <div
+                key={sem}
+                className="study-surface p-4 opacity-70 flex flex-col justify-between gap-3"
+                aria-disabled="true"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-sm font-semibold text-secondary">{meta.code}</p>
+                    <h2 className="text-base font-semibold text-secondary mt-0.5">{meta.label}</h2>
                   </div>
-                  <div className="font-semibold text-secondary text-sm">{SEM_LABELS[sem]}</div>
-                  <div className="flex items-center justify-center gap-1 mt-2 text-xs text-muted-custom">
-                    <Clock className="w-3 h-3" />
-                    Coming soon
-                  </div>
+                  <CoverageBadge status="coming_soon" />
                 </div>
-              )}
-            </motion.div>
+                <p className="study-meta">Year {meta.year} · No materials published yet</p>
+              </div>
+            );
+          }
+
+          return (
+            <Link
+              key={sem}
+              href={`/branch/${encodeURIComponent(decodedBranch)}/semester/${sem}`}
+              className="study-surface-interactive p-4 flex flex-col justify-between gap-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="font-mono text-sm font-semibold text-accent">{meta.code}</p>
+                  <h2 className="text-base font-semibold text-primary mt-0.5">{meta.label}</h2>
+                </div>
+                <CoverageBadge
+                  status={cov.status}
+                  label={cov.status === 'partial' ? 'Partial' : 'Available'}
+                />
+              </div>
+              <p className="study-meta tabular-nums">
+                Year {meta.year} · {cov.label}
+                {isHome ? ' · Your semester' : ''}
+              </p>
+            </Link>
           );
         })}
-      </motion.div>
+      </div>
     </div>
   );
 }

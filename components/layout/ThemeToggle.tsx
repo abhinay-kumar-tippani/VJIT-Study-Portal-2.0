@@ -2,69 +2,70 @@
 
 import { useTheme } from 'next-themes';
 import { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { Sun, Moon } from 'lucide-react';
 
-export function ThemeToggle() {
-  const { theme, setTheme } = useTheme();
+export function ThemeToggle({ compact = false }: { compact?: boolean }) {
+  const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => setMounted(true), []);
-  if (!mounted) return null;
 
-  const isDark = theme === 'dark';
+  if (!mounted) {
+    return (
+      <div
+        className={compact ? 'w-[44px] h-[44px] rounded-study' : 'w-full h-[44px] rounded-study'}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  const isDark = resolvedTheme === 'dark';
+  const nextLabel = isDark ? 'Switch to light theme' : 'Switch to dark theme';
+
+  if (compact) {
+    return (
+      <button
+        type="button"
+        onClick={() => setTheme(isDark ? 'light' : 'dark')}
+        aria-label={nextLabel}
+        title={nextLabel}
+        className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study border border-border bg-surface text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+      >
+        {isDark ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
+      </button>
+    );
+  }
 
   return (
     <button
+      type="button"
       onClick={() => setTheme(isDark ? 'light' : 'dark')}
-      aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-      className="
-        w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium
-        text-secondary hover:text-primary transition-all duration-150
-        hover:bg-card-custom border border-transparent hover:border-custom
-      "
+      aria-label={nextLabel}
+      aria-pressed={isDark}
+      className="w-full min-h-[44px] flex items-center gap-3 px-3 rounded-study text-sm font-medium text-secondary hover:text-primary hover:bg-surface-hover transition-colors cursor-pointer border border-transparent hover:border-border"
     >
-      <div className="relative w-4 h-4">
-        <AnimatePresence mode="wait" initial={false}>
-          {isDark ? (
-            <motion.div
-              key="moon"
-              initial={{ rotate: -90, opacity: 0, scale: 0.5 }}
-              animate={{ rotate: 0, opacity: 1, scale: 1 }}
-              exit={{ rotate: 90, opacity: 0, scale: 0.5 }}
-              transition={{ duration: 0.2 }}
-              className="absolute inset-0"
-            >
-              <Moon className="w-4 h-4" />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="sun"
-              initial={{ rotate: 90, opacity: 0, scale: 0.5 }}
-              animate={{ rotate: 0, opacity: 1, scale: 1 }}
-              exit={{ rotate: -90, opacity: 0, scale: 0.5 }}
-              transition={{ duration: 0.2 }}
-              className="absolute inset-0"
-            >
-              <Sun className="w-4 h-4" />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-      <span>{isDark ? 'Dark Mode' : 'Light Mode'}</span>
-      {/* Toggle pill */}
-      <div
-        className={`ml-auto w-8 h-4 rounded-full relative transition-colors duration-300 ${
-          isDark ? 'bg-indigo-500' : 'bg-zinc-300'
+      {isDark ? (
+        <Moon className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+      ) : (
+        <Sun className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+      )}
+      <span>{isDark ? 'Dark theme' : 'Light theme'}</span>
+      <span
+        aria-hidden="true"
+        className={`ml-auto w-9 h-5 rounded-full relative transition-colors border ${
+          isDark
+            ? 'bg-accent border-accent'
+            : 'bg-surface-hover border-control-border/60'
         }`}
       >
-        <motion.div
-          layout
-          className="absolute top-0.5 w-3 h-3 rounded-full bg-white shadow-sm"
-          animate={{ left: isDark ? '17px' : '2px' }}
-          transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+        <span
+          className={`absolute top-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+            isDark
+              ? 'translate-x-[18px] bg-on-accent'
+              : 'translate-x-0.5 bg-secondary'
+          }`}
         />
-      </div>
+      </span>
     </button>
   );
 }

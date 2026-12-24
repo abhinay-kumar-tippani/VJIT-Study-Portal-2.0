@@ -25,12 +25,11 @@ const Toast = React.forwardRef<
     ref={ref}
     className={`
       group pointer-events-auto relative flex w-full items-center justify-between
-      space-x-4 overflow-hidden rounded-xl border border-custom p-4 pr-8
-      shadow-lg transition-all bg-[rgb(var(--bg-card))]
-      border-l-4
-      ${variant === 'success' ? 'border-l-emerald-500' : ''}
-      ${variant === 'error' ? 'border-l-red-500' : ''}
-      ${variant === 'default' ? 'border-l-[rgb(var(--accent))]' : ''}
+      space-x-4 overflow-hidden rounded-study border p-4 pr-10
+      shadow-elevated transition-all bg-surface
+      ${variant === 'success' ? 'border-success/40' : ''}
+      ${variant === 'error' ? 'border-danger/40' : ''}
+      ${variant === 'default' ? 'border-border' : ''}
       data-[swipe=cancel]:translate-x-0 data-[swipe=end]:translate-x-[var(--radix-toast-swipe-end-x)]
       data-[swipe=move]:translate-x-[var(--radix-toast-swipe-move-x)]
       data-[state=open]:animate-slide-in-right data-[state=closed]:opacity-0

@@ -1,18 +1,37 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { Suspense, useState, useRef, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import {
-  Bot, Send, Settings, Loader2, Sparkles, Globe, CheckCircle2,
-  ArrowRight, Menu, Clock, Trash, X, ThumbsUp, ThumbsDown
+  Bot, Send, Settings, Loader2, Globe, CheckCircle2,
+  Menu, Clock, Trash2, X, ThumbsUp, ThumbsDown,
+  FileText, ExternalLink, AlertCircle, ShieldCheck,
+  Plus, ChevronDown, ChevronUp, BookOpen,
 } from 'lucide-react';
+import { usePreferences, useStudyContext } from '@/components/providers/AppProviders';
+import {
+  BRANCHES,
+  getSemesterMeta,
+  groupBranchSubjects,
+} from '@/lib/subjects';
 import { toast } from '@/components/ui/toaster';
+
+interface Citation {
+  fileName: string;
+  pageNumber?: number | null;
+  webViewLink: string;
+  subject?: string;
+}
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
+  grounded?: boolean;
+  citations?: Citation[];
   queryLogId?: string | null;
   feedback?: 'up' | 'down' | null;
+  isError?: boolean;
 }
 
 interface ChatSession {
@@ -21,209 +40,314 @@ interface ChatSession {
   messages: Message[];
   history: any[];
   timestamp: number;
+  scope?: { branch: string; semester: number; subject: string };
 }
 
-function renderMarkdown(text: string): string {
-  if (!text) return '';
+type ConnectionState = 'setup_required' | 'ready_to_test' | 'connecting' | 'connected' | 'failed';
+
+function escapeHtml(text: string): string {
   return text
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.*?)\*/g, '<em>$1</em>')
-    .replace(/^### (.*$)/gim, '<h3>$1</h3>')
-    .replace(/^## (.*$)/gim, '<h2>$1</h2>')
-    .replace(/^# (.*$)/gim, '<h1>$1</h1>')
-    .replace(/^\* (.+)/gm, '<li>$1</li>')
-    .replace(/^- (.+)/gm, '<li>$1</li>')
-    .replace(/(<li>[\s\S]*<\/li>)/, '<ul>$1</ul>')
-    .replace(/\n\n/g, '<br><br>');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-export default function AIPage() {
+function renderSafeMarkdown(text: string): string {
+  if (!text) return '';
+  const escaped = escapeHtml(text);
+  const lines = escaped.split('\n');
+  const htmlParts: string[] = [];
+  let inList = false;
+
+  const formatInline = (s: string) =>
+    s
+      .replace(/`([^`]+)`/g, '<code class="px-1 py-0.5 rounded bg-background border border-border font-mono text-[13px]">$1</code>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>');
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^[-*]\s+/.test(line)) {
+      if (!inList) {
+        htmlParts.push('<ul class="list-disc pl-5 space-y-1">');
+        inList = true;
+      }
+      htmlParts.push(`<li>${formatInline(line.replace(/^[-*]\s+/, ''))}</li>`);
+      continue;
+    }
+    if (inList) {
+      htmlParts.push('</ul>');
+      inList = false;
+    }
+    if (!line) {
+      htmlParts.push('<div class="h-2"></div>');
+    } else if (line.startsWith('### ')) {
+      htmlParts.push(`<h4 class="font-semibold text-primary mt-2">${formatInline(line.slice(4))}</h4>`);
+    } else if (line.startsWith('## ')) {
+      htmlParts.push(`<h3 class="font-semibold text-base text-primary mt-2">${formatInline(line.slice(3))}</h3>`);
+    } else if (line.startsWith('# ')) {
+      htmlParts.push(`<h3 class="font-bold text-base text-primary mt-2">${formatInline(line.slice(2))}</h3>`);
+    } else {
+      htmlParts.push(`<p>${formatInline(line)}</p>`);
+    }
+  }
+  if (inList) htmlParts.push('</ul>');
+  return htmlParts.join('');
+}
+
+function AIPageContent() {
+  const searchParams = useSearchParams();
+  const { session, preferences, prefsLoaded } = usePreferences();
+  const { setStudyContext } = useStudyContext();
+
+  // Context-aware scope (reads URL first, falls back to student's saved academic term — NEVER hardcoded Sem 4!)
+  const paramBranch = searchParams.get('branch');
+  const paramSem = Number(searchParams.get('semester'));
+  const paramSubject = searchParams.get('subject') || '';
+  const paramUnit = searchParams.get('unit') || '';
+  const paramFile = searchParams.get('file') || '';
+
+  const [scopeBranch, setScopeBranch] = useState<string>(paramBranch || 'CSE-AIML');
+  const [scopeSemester, setScopeSemester] = useState<number>(
+    Number.isFinite(paramSem) && paramSem >= 1 && paramSem <= 8 ? paramSem : preferences.academicSemester
+  );
+  const [scopeSubject, setScopeSubject] = useState<string>(paramSubject);
+  const [searchAll, setSearchAll] = useState<boolean>(false);
+  const [scopeInitialized, setScopeInitialized] = useState(false);
+
+  // Sync saved preferences when arriving without explicit URL params
+  useEffect(() => {
+    if (!prefsLoaded || scopeInitialized) return;
+    setScopeBranch(paramBranch || preferences.academicBranch);
+    setScopeSemester(
+      Number.isFinite(paramSem) && paramSem >= 1 && paramSem <= 8
+        ? paramSem
+        : preferences.academicSemester
+    );
+    setScopeSubject(paramSubject);
+    setScopeInitialized(true);
+  }, [prefsLoaded, scopeInitialized, paramBranch, paramSem, paramSubject, preferences.academicBranch, preferences.academicSemester]);
+
+  useEffect(() => {
+    setStudyContext({
+      branch: scopeBranch,
+      semester: scopeSemester,
+      subjectId: scopeSubject || undefined,
+      fileName: paramFile || undefined,
+    });
+  }, [scopeBranch, scopeSemester, scopeSubject, paramFile, setStudyContext]);
+
+  const scopeSubjectsList = useMemo(() => {
+    const g = groupBranchSubjects(scopeBranch, scopeSemester);
+    if (!g) return [];
+    return [...g.theory, ...g.pe, ...g.oe, ...g.lab];
+  }, [scopeBranch, scopeSemester]);
+
+  const activeSubjectLabel = useMemo(() => {
+    if (!scopeSubject) return '';
+    return scopeSubjectsList.find((s) => s.id === scopeSubject)?.label || scopeSubject;
+  }, [scopeSubject, scopeSubjectsList]);
+
+  // Namespaced localStorage history per user (prevents shared-PC cross-account exposure!)
+  const userRollKey = session?.rollNumber || 'guest';
+  const sessionsStorageKey = `vjit_ai_sessions:${userRollKey}`;
+  const apiKeyStorageKey = `vjit_gemini_key:${userRollKey}`;
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [history, setHistory] = useState<any[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [showSetupScreen, setShowSetupScreen] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [savedKey, setSavedKey] = useState('');
-  const [keyErrorMessage, setKeyErrorMessage] = useState('');
-  const [keyProblem, setKeyProblem] = useState(false);
-  const [hasOpenedStudio, setHasOpenedStudio] = useState(false);
-  
-  // History sidebar panel states
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string>('');
 
-  // RAG Auto-scoping & Search All toggle states
-  const [userBranch, setUserBranch] = useState<string>('');
-  const [userSemester] = useState<number>(4);
-  const [searchAll, setSearchAll] = useState<boolean>(false);
-  
+  // Honest connection state machine
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [savedKey, setSavedKey] = useState('');
+  const [connectionState, setConnectionState] = useState<ConnectionState>('setup_required');
+  const [connectionError, setConnectionError] = useState('');
+  const [showAdvancedKey, setShowAdvancedKey] = useState(false);
+  const [showScopeEditor, setShowScopeEditor] = useState(false);
+
+  // History sidebar / mobile drawer
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState('');
+
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.branch) setUserBranch(data.branch);
-      })
-      .catch((err) => console.error('[AI Auth Error]', err));
-  }, []);
-
-  useEffect(() => {
-    const key = localStorage.getItem('gemini_api_key') || '';
-    setSavedKey(key);
-
-    const savedSessionsRaw = localStorage.getItem('vjit_ai_sessions');
-    if (savedSessionsRaw) {
-      try {
-        const parsed: ChatSession[] = JSON.parse(savedSessionsRaw);
-        setSessions(parsed);
-        if (parsed.length > 0) {
-          const mostRecent = parsed[0];
-          setCurrentSessionId(mostRecent.id);
-          setMessages(mostRecent.messages);
-          setHistory(mostRecent.history || []);
-        } else {
-          startNewChat();
-        }
-      } catch (err) {
-        console.error(err);
-        startNewChat();
-      }
+    // Load namespaced key (never auto-claim Connected until verified!)
+    const storedKey = localStorage.getItem(apiKeyStorageKey) || '';
+    if (storedKey) {
+      setSavedKey(storedKey);
+      setApiKeyInput(storedKey);
+      setConnectionState('ready_to_test');
     } else {
-      startNewChat();
+      setSavedKey('');
+      setApiKeyInput('');
+      setConnectionState('setup_required');
     }
-  }, []);
+
+    // Load namespaced chat history
+    try {
+      const raw = localStorage.getItem(sessionsStorageKey);
+      if (raw) {
+        const parsed: ChatSession[] = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setSessions(parsed);
+          setCurrentSessionId(parsed[0].id);
+          setMessages(parsed[0].messages || []);
+          setHistory(parsed[0].history || []);
+          return;
+        }
+      }
+    } catch {
+      // ignore corrupted local storage
+    }
+    setSessions([]);
+    startNewChat();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionsStorageKey, apiKeyStorageKey]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  const saveApiKey = () => {
-    if (!apiKey.trim()) {
-      setKeyErrorMessage('Please enter an API key');
-      return;
-    }
-
-    const candidate = apiKey.trim();
-    localStorage.setItem('gemini_api_key', candidate);
-    setSavedKey(candidate);
-    setApiKey(candidate);
-    setKeyErrorMessage('');
-    setKeyProblem(false);
-    setShowSetupScreen(false);
-    toast({ title: 'JARVIS activated!', description: 'Ask me anything.' });
-  };
-
-  const removeApiKey = () => {
-    localStorage.removeItem('gemini_api_key');
-    setSavedKey('');
-    setApiKey('');
-    setKeyErrorMessage('');
-    setKeyProblem(false);
-    setShowSetupScreen(true);
-  };
-
   const startNewChat = () => {
-    const newId = Date.now().toString();
-    setCurrentSessionId(newId);
+    setCurrentSessionId(String(Date.now()));
     setMessages([]);
     setHistory([]);
+    setMobileHistoryOpen(false);
   };
 
-  const clearChat = () => {
-    startNewChat();
-  };
-
-  const saveSession = (id: string, msgs: Message[], hist: any[]) => {
+  const persistSession = (id: string, msgs: Message[], hist: any[]) => {
     if (msgs.length === 0) return;
-
-    const firstUserMsg = msgs.find((m) => m.role === 'user')?.content || '';
-    let cleanPrompt = firstUserMsg;
-    if (firstUserMsg.includes('Student question:')) {
-      cleanPrompt = firstUserMsg.split('Student question:').pop()?.trim() || firstUserMsg;
-    }
-    if (cleanPrompt.includes('Context from study materials:')) {
-      cleanPrompt = 'Study Materials Chat';
-    }
-    
-    const cleanTitle = cleanPrompt.length > 40 ? cleanPrompt.slice(0, 40) + '...' : cleanPrompt;
-
-    const savedSessionsRaw = localStorage.getItem('vjit_ai_sessions');
-    let currentSessions: ChatSession[] = [];
-    if (savedSessionsRaw) {
-      try {
-        currentSessions = JSON.parse(savedSessionsRaw);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    const newSession: ChatSession = {
+    const firstUser = msgs.find((m) => m.role === 'user')?.content || 'New study chat';
+    const title = firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser;
+    const nextSession: ChatSession = {
       id,
-      title: cleanTitle || 'New Chat',
+      title,
       messages: msgs,
       history: hist,
       timestamp: Date.now(),
+      scope: { branch: scopeBranch, semester: scopeSemester, subject: scopeSubject },
     };
-
-    const updated = [newSession, ...currentSessions.filter((s) => s.id !== id)]
+    const updated = [nextSession, ...sessions.filter((s) => s.id !== id)]
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, 20);
-
-    localStorage.setItem('vjit_ai_sessions', JSON.stringify(updated));
     setSessions(updated);
+    try {
+      localStorage.setItem(sessionsStorageKey, JSON.stringify(updated));
+    } catch {
+      // ignore quota
+    }
   };
 
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const updated = sessions.filter((s) => s.id !== id);
-    localStorage.setItem('vjit_ai_sessions', JSON.stringify(updated));
     setSessions(updated);
-
+    try {
+      localStorage.setItem(sessionsStorageKey, JSON.stringify(updated));
+    } catch {}
     if (currentSessionId === id) {
       if (updated.length > 0) {
-        const nextActive = updated[0];
-        setCurrentSessionId(nextActive.id);
-        setMessages(nextActive.messages);
-        setHistory(nextActive.history || []);
+        setCurrentSessionId(updated[0].id);
+        setMessages(updated[0].messages);
+        setHistory(updated[0].history || []);
       } else {
         startNewChat();
       }
     }
   };
 
+  const clearAllLocalData = () => {
+    try {
+      localStorage.removeItem(sessionsStorageKey);
+      localStorage.removeItem(apiKeyStorageKey);
+      localStorage.removeItem('gemini_api_key');
+      localStorage.removeItem('vjit_ai_sessions');
+    } catch {}
+    setSessions([]);
+    setSavedKey('');
+    setApiKeyInput('');
+    setConnectionState('setup_required');
+    setConnectionError('');
+    startNewChat();
+    toast({ variant: 'success', title: 'Local JARVIS data cleared for this device' });
+  };
+
+  const verifyAndConnectKey = async () => {
+    const candidate = apiKeyInput.trim();
+    if (!candidate) {
+      setConnectionError('Paste your Gemini API key first.');
+      setConnectionState('setup_required');
+      return;
+    }
+
+    setConnectionState('connecting');
+    setConnectionError('');
+
+    try {
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apiKey: candidate,
+          contents: [{ role: 'user', parts: [{ text: 'Reply with the single word OK.' }] }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setConnectionState('failed');
+        setConnectionError(data.error || 'Could not verify this key with Gemini.');
+        return;
+      }
+      localStorage.setItem(apiKeyStorageKey, candidate);
+      setSavedKey(candidate);
+      setConnectionState('connected');
+      setShowAdvancedKey(false);
+      toast({ variant: 'success', title: 'JARVIS connected', description: 'API key verified successfully.' });
+    } catch {
+      setConnectionState('failed');
+      setConnectionError('Network error while verifying key.');
+    }
+  };
+
+  const removeApiKey = () => {
+    localStorage.removeItem(apiKeyStorageKey);
+    setSavedKey('');
+    setApiKeyInput('');
+    setConnectionState('setup_required');
+    setConnectionError('');
+  };
+
   const handleFeedback = async (msgIdx: number, queryLogId: string | null | undefined, verdict: 'up' | 'down') => {
     if (!queryLogId) return;
-
-    setMessages((prev) =>
-      prev.map((msg, i) => (i === msgIdx ? { ...msg, feedback: verdict } : msg))
-    );
-
+    setMessages((prev) => prev.map((m, i) => (i === msgIdx ? { ...m, feedback: verdict } : m)));
     try {
       await fetch('/api/ai/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ queryLogId, verdict }),
       });
-      toast({
-        title: verdict === 'up' ? 'Thanks for the feedback! 👍' : 'Feedback recorded 👎',
-        description: verdict === 'down' ? 'We logged this to improve study corpus grounding.' : undefined,
-      });
-    } catch (err) {
-      console.error('[Feedback Error]', err);
-    }
+      toast({ variant: 'success', title: verdict === 'up' ? 'Feedback saved' : 'Thanks — logged for review' });
+    } catch {}
   };
 
-  const sendMessage = async () => {
-    if (!input.trim() || loading) return;
+  const sendMessage = async (overrideText?: string) => {
+    const queryText = (overrideText ?? input).trim();
+    if (!queryText || loading) return;
 
-    const userMessage: Message = { role: 'user', content: input };
-    const nextMessages = [...messages, userMessage];
+    if (!savedKey && connectionState === 'setup_required') {
+      setShowAdvancedKey(true);
+      setConnectionError('Add and verify a Gemini API key under API key settings before asking live questions.');
+      return;
+    }
+
+    const userMsg: Message = { role: 'user', content: queryText };
+    const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
-    
-    const currentInput = input;
     setInput('');
     setLoading(true);
 
@@ -232,436 +356,693 @@ export default function AIPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query: currentInput,
+          query: queryText,
           searchAll,
-          ...(searchAll ? {} : { branch: userBranch, semester: userSemester }),
+          ...(searchAll
+            ? {}
+            : {
+                branch: scopeBranch,
+                semester: scopeSemester,
+                subject: scopeSubject || undefined,
+              }),
         }),
       });
 
-      const { chunks, grounded, queryLogId } = await ctxRes.json();
+      const ctxData = ctxRes.ok ? await ctxRes.json() : { chunks: [], grounded: false, queryLogId: null };
+      const chunks: Citation[] = Array.isArray(ctxData.chunks) ? ctxData.chunks : [];
+      const grounded = Boolean(ctxData.grounded && chunks.length > 0);
+      const queryLogId = ctxData.queryLogId ?? null;
 
       let contextText = '';
-      if (grounded && chunks?.length) {
-        contextText = `Context from study materials:\n${chunks
-          .map(
-            (c: { fileName: string; pageNumber?: number | null; webViewLink: string; text: string }) => {
-              const pageTag = c.pageNumber != null ? ` (Page ${c.pageNumber})` : '';
-              return `[Source: ${c.fileName}${pageTag} | Link: ${c.webViewLink}]:\n${c.text}`;
-            }
-          )
+      if (grounded) {
+        contextText = `Context from uploaded VJIT study materials:\n${chunks
+          .map((c: any) => {
+            const pageTag = c.pageNumber != null ? ` (Page ${c.pageNumber})` : '';
+            return `[Source: ${c.fileName}${pageTag}]:\n${c.text}`;
+          })
           .join('\n\n')}`;
       } else {
-        contextText = `NOTICE: No direct study materials were found matching score threshold >= 0.6. You MUST begin your response with "I don't have study material on this in your subjects, but based on general academic knowledge:" before answering.`;
+        contextText =
+          'No matching VJIT course materials were found above the relevance threshold. Answer clearly from general academic knowledge and start by noting that no uploaded course source matched.';
       }
 
-      const prompt = `You are an academic study assistant for VJIT engineering students.\n\n${contextText}\n\nStudent question: ${currentInput}`;
+      const scopeNote = activeSubjectLabel
+        ? `Subject focus: ${activeSubjectLabel} (${scopeBranch}, Semester ${scopeSemester}).`
+        : `Scope: ${scopeBranch}, Semester ${scopeSemester}.`;
 
+      const prompt = `You are JARVIS, an academic study assistant for VJIT engineering students.\n${scopeNote}\n\n${contextText}\n\nStudent question: ${queryText}`;
       const nextHistory = [...history, { role: 'user', parts: [{ text: prompt }] }];
-      saveSession(currentSessionId, nextMessages, nextHistory);
 
       const chatRes = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: nextHistory,
-          apiKey: savedKey,
+          apiKey: savedKey || undefined,
         }),
       });
 
       const chatData = await chatRes.json();
       if (!chatRes.ok) {
-        throw new Error(chatData.error ?? 'AI Assistant failed to respond');
+        if (/(invalid|api.?key|auth|quota|restricted)/i.test(chatData.error || '')) {
+          setConnectionState('failed');
+          setConnectionError(chatData.error || 'Connection failed. Check your API key.');
+        }
+        throw new Error(chatData.error || 'JARVIS could not generate a response.');
+      }
+
+      setConnectionState('connected');
+      setConnectionError('');
+
+      const uniqueCitations: Citation[] = [];
+      const seenCit = new Set<string>();
+      for (const c of chunks) {
+        const k = `${c.fileName}:${c.pageNumber ?? ''}`;
+        if (!seenCit.has(k)) {
+          seenCit.add(k);
+          uniqueCitations.push({
+            fileName: c.fileName,
+            pageNumber: c.pageNumber,
+            webViewLink: c.webViewLink,
+            subject: c.subject,
+          });
+        }
       }
 
       const assistantMsg: Message = {
         role: 'assistant',
         content: chatData.text,
-        queryLogId: queryLogId || null,
+        grounded,
+        citations: grounded ? uniqueCitations : [],
+        queryLogId,
       };
-
       const finalMessages = [...nextMessages, assistantMsg];
       const finalHistory = [...nextHistory, { role: 'model', parts: [{ text: chatData.text }] }];
-      
       setMessages(finalMessages);
       setHistory(finalHistory);
-      setKeyProblem(false);
-      
-      saveSession(currentSessionId, finalMessages, finalHistory);
+      persistSession(currentSessionId, finalMessages, finalHistory);
     } catch (err: any) {
-      console.error('[AIPage Chat Error]', err);
-      const messageText = err.message || 'Failed to generate response. Check your Gemini API key in settings.';
-      const finalMessages = [
+      const msgText = err?.message || 'Unable to generate an answer right now.';
+      const errMessages = [
         ...nextMessages,
-        {
-          role: 'assistant' as const,
-          content: `⚠️ Error: ${messageText}`,
-        }
+        { role: 'assistant' as const, content: msgText, isError: true },
       ];
-      const isKeyIssue = /(invalid|restricted|quota|auth|key)/i.test(messageText);
-      if (isKeyIssue) setKeyProblem(true);
-      setMessages(finalMessages);
-      saveSession(currentSessionId, finalMessages, history);
+      setMessages(errMessages);
+      persistSession(currentSessionId, errMessages, history);
     } finally {
       setLoading(false);
     }
   };
 
-  const inputClass = `
-    w-full px-4 py-3 rounded-xl bg-card-custom border border-custom
-    text-primary placeholder:text-muted-custom text-sm
-    focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20
-    transition-all duration-150
-  `;
+  const statusConfig: Record<ConnectionState, { label: string; cls: string }> = {
+    setup_required: { label: 'Setup needed', cls: 'bg-warning/10 border-warning/30 text-warning' },
+    ready_to_test: { label: 'Ready to test', cls: 'bg-surface-hover border-border text-primary' },
+    connecting: { label: 'Connecting...', cls: 'bg-accent/10 border-accent/30 text-accent' },
+    connected: { label: 'Connected', cls: 'bg-success/10 border-success/30 text-success' },
+    failed: { label: 'Connection failed', cls: 'bg-danger/10 border-danger/30 text-danger' },
+  };
 
-  const showSetup = !savedKey || showSetupScreen;
-  const step1Complete = hasOpenedStudio;
-  const step2Complete = apiKey.trim().length > 0;
-  const step3Complete = apiKey.trim().length > 0;
-  const step4Complete = Boolean(savedKey);
+  const badge = statusConfig[connectionState];
+  const semMeta = getSemesterMeta(scopeSemester);
+  const scopeSummary = searchAll
+    ? 'Searching all semesters and branches'
+    : activeSubjectLabel
+      ? `Searching ${activeSubjectLabel} · ${scopeBranch} · ${semMeta.shortLabel}`
+      : `Searching ${scopeBranch} · ${semMeta.shortLabel}`;
 
-  return (
-    <div className="flex flex-grow flex-1 min-h-[calc(100vh-6rem)] md:min-h-[calc(100vh-2rem)] h-[calc(100vh-6rem)] md:h-[calc(100vh-2rem)] max-w-6xl w-full mx-auto px-2 md:px-8 py-2 md:py-4 gap-4 overflow-hidden relative">
-      {/* Sidebar Panel */}
-      <div
-        className={`${
-          sidebarOpen ? 'w-64' : 'w-0 border-none'
-        } transition-all duration-300 flex flex-col bg-card-custom border border-custom rounded-2xl p-3 overflow-hidden flex-shrink-0 relative hidden md:flex`}
-      >
-        <div className="flex items-center justify-between pb-3 border-b border-custom mb-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-indigo-400" />
-            <span className="text-xs font-semibold text-primary uppercase tracking-wider">Chat History</span>
-          </div>
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="p-1 rounded-lg hover:bg-zinc-800 text-secondary hover:text-primary transition"
-          >
-            <X className="w-4 h-4" />
-          </button>
+  const suggestedPrompts = activeSubjectLabel
+    ? [
+        `Explain ${paramUnit ? `Unit ${paramUnit} of ` : ''}${activeSubjectLabel} in simple words`,
+        `Generate a 10-mark answer from ${activeSubjectLabel}`,
+        `Summarize ${paramUnit ? `Unit ${paramUnit}` : 'key exam topics'} in ${activeSubjectLabel}`,
+        `Create revision questions for ${activeSubjectLabel}`,
+        `Explain an important concept with an example`,
+        `Quiz me on ${activeSubjectLabel}`,
+      ]
+    : [
+        'Explain this topic in simple words',
+        'Generate a 10-mark answer',
+        'Summarize this unit',
+        'Create revision questions',
+        'Explain with an example',
+        'Quiz me on this topic',
+      ];
+
+  const renderHistoryList = () => (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between pb-3 border-b border-border mb-3">
+        <div className="flex items-center gap-2">
+          <Clock className="w-4 h-4 text-accent" aria-hidden="true" />
+          <span className="text-sm font-semibold text-primary">Chat history</span>
         </div>
-
         <button
-          onClick={startNewChat}
-          className="w-full mb-3 flex items-center justify-center gap-2 px-3 py-2 rounded-xl gradient-accent text-white text-xs font-semibold shadow-sm hover:opacity-90 transition cursor-pointer"
+          type="button"
+          onClick={() => {
+            setSidebarOpen(false);
+            setMobileHistoryOpen(false);
+          }}
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-study text-secondary hover:text-primary hover:bg-surface-hover"
+          aria-label="Close history"
         >
-          <Sparkles className="w-3.5 h-3.5" /> New Chat
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
-
-        <div className="flex-1 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
-          {sessions.length === 0 ? (
-            <p className="text-xs text-muted-custom text-center py-6">No previous chats yet.</p>
-          ) : (
-            sessions.map((s) => {
-              const isActive = s.id === currentSessionId;
-              return (
-                <div
-                  key={s.id}
-                  onClick={() => {
-                    setCurrentSessionId(s.id);
-                    setMessages(s.messages);
-                    setHistory(s.history || []);
-                  }}
-                  className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition ${
-                    isActive
-                      ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-medium'
-                      : 'hover:bg-zinc-800/60 text-secondary hover:text-primary'
-                  }`}
-                >
-                  <span className="truncate pr-2">{s.title}</span>
-                  <button
-                    onClick={(e) => deleteSession(s.id, e)}
-                    className="opacity-0 group-hover:opacity-100 p-1 hover:text-red-400 text-muted-custom transition"
-                  >
-                    <Trash className="w-3 h-3" />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
       </div>
 
-      {/* Main Chat Panel */}
-      <div className="flex-1 flex flex-col min-w-0 bg-card-custom border border-custom rounded-2xl p-4 relative overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-custom mb-3 gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            {!sidebarOpen && (
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="hidden md:flex p-1.5 rounded-xl hover:bg-zinc-800 text-secondary hover:text-primary border border-custom"
+      <button type="button" onClick={startNewChat} className="study-action w-full mb-3">
+        <Plus className="w-4 h-4" aria-hidden="true" />
+        <span>New chat</span>
+      </button>
+
+      <div className="flex-1 overflow-y-auto space-y-1">
+        {sessions.length === 0 ? (
+          <p className="study-meta text-center py-6">No previous chats on this device.</p>
+        ) : (
+          sessions.map((s) => {
+            const active = s.id === currentSessionId;
+            return (
+              <div
+                key={s.id}
+                onClick={() => {
+                  setCurrentSessionId(s.id);
+                  setMessages(s.messages || []);
+                  setHistory(s.history || []);
+                  setMobileHistoryOpen(false);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setCurrentSessionId(s.id);
+                    setMessages(s.messages || []);
+                    setHistory(s.history || []);
+                    setMobileHistoryOpen(false);
+                  }
+                }}
+                className={`group flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] rounded-study text-sm cursor-pointer border transition-colors ${
+                  active
+                    ? 'bg-surface-hover border-border text-accent font-medium'
+                    : 'border-transparent text-secondary hover:text-primary hover:bg-surface-hover/70'
+                }`}
               >
-                <Menu className="w-4 h-4" />
-              </button>
-            )}
-            <div className="w-8 h-8 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
-              <Bot className="w-4 h-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-bold text-primary flex items-center gap-1.5">
-                VJIT JARVIS <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-semibold">Active</span>
-              </h1>
-              <p className="text-[11px] text-muted-custom">AI Study Assistant & RAG Knowledge Engine</p>
-            </div>
-          </div>
+                <span className="truncate">{s.title}</span>
+                <button
+                  type="button"
+                  onClick={(e) => deleteSession(s.id, e)}
+                  className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-secondary hover:text-danger opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                  aria-label={`Delete chat ${s.title}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
 
-          <div className="flex items-center gap-2">
-            {/* Auto-Scoping Toggle */}
-            <div className="flex items-center gap-2 bg-zinc-950/60 border border-custom px-3 py-1.5 rounded-xl text-xs">
-              <Globe className="w-3.5 h-3.5 text-indigo-400" />
-              <span className="text-secondary font-medium">Search All Corpus</span>
-              <input
-                type="checkbox"
-                checked={searchAll}
-                onChange={(e) => setSearchAll(e.target.checked)}
-                className="rounded border-custom text-indigo-500 focus:ring-indigo-500 cursor-pointer"
-              />
-            </div>
+      {/* Shared-Device Privacy Control */}
+      <div className="pt-3 mt-3 border-t border-border space-y-2">
+        <p className="study-meta text-[12px] flex items-start gap-1.5">
+          <ShieldCheck className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-secondary" aria-hidden="true" />
+          <span>Saved only on this browser for your account. Clear it on shared lab PCs.</span>
+        </p>
+        <button
+          type="button"
+          onClick={clearAllLocalData}
+          className="w-full min-h-[40px] px-3 rounded-study border border-border text-[13px] font-medium text-danger hover:bg-danger/10 transition-colors cursor-pointer"
+        >
+          Clear local data
+        </button>
+      </div>
+    </div>
+  );
 
-            <button
-              onClick={() => setShowSetupScreen(!showSetupScreen)}
-              className="p-2 rounded-xl border border-custom hover:bg-zinc-800 text-secondary hover:text-primary transition cursor-pointer"
-              title="Settings & Key"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
+  return (
+    <div className="flex flex-1 min-h-0 h-[calc(100dvh-120px)] md:h-[100dvh] max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-4 gap-4 overflow-hidden relative">
+      {/* Desktop History Sidebar */}
+      {sidebarOpen && (
+        <aside className="hidden md:flex w-64 flex-col bg-surface border border-border rounded-study p-3.5 flex-shrink-0 overflow-hidden">
+          {renderHistoryList()}
+        </aside>
+      )}
 
-            {messages.length > 0 && (
-              <button
-                onClick={clearChat}
-                className="p-2 rounded-xl border border-custom hover:bg-zinc-800 text-secondary hover:text-primary transition cursor-pointer"
-                title="Clear current chat"
-              >
-                <Trash className="w-4 h-4" />
-              </button>
-            )}
+      {/* Mobile History Drawer */}
+      {mobileHistoryOpen && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <div
+            className="absolute inset-0 bg-primary/45"
+            onClick={() => setMobileHistoryOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chat history"
+            className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-surface border-r border-border p-4 shadow-elevated"
+          >
+            {renderHistoryList()}
           </div>
         </div>
+      )}
 
-        {/* Main Body */}
-        {showSetup ? (
-          <div className="flex-1 overflow-y-auto min-h-0 pr-1 scrollbar-thin">
-            <div className="max-w-2xl mx-auto py-6">
-              <div className="rounded-3xl border border-custom bg-card-custom p-6 md:p-8 shadow-xl">
-                <div className="space-y-6">
-                  <div>
-                    <h2 className="text-xl font-bold text-primary">Activate VJIT JARVIS</h2>
-                    <p className="text-sm text-secondary mt-1">
-                      Enter your free Gemini API key to activate your personal AI academic tutor.
-                    </p>
+      {/* Main Chat Container */}
+      <div className="flex-1 flex flex-col min-w-0 bg-surface border border-border rounded-study overflow-hidden">
+        {/* Header */}
+        <header className="px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (window.innerWidth < 768) setMobileHistoryOpen(true);
+                else setSidebarOpen((o) => !o);
+              }}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study border border-border text-secondary hover:text-primary hover:bg-surface-hover flex-shrink-0 cursor-pointer"
+              aria-label="Toggle chat history"
+            >
+              <Menu className="w-4 h-4" aria-hidden="true" />
+            </button>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-base font-semibold text-primary">JARVIS</h1>
+                <span className={`px-2 py-0.5 rounded-full border text-[12px] font-medium whitespace-nowrap ${badge.cls}`}>
+                  {badge.label}
+                </span>
+              </div>
+              <p className="study-meta truncate">Academic study assistant with course citations</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedKey((v) => !v)}
+              aria-expanded={showAdvancedKey}
+              className="study-action-secondary h-[44px] px-3"
+            >
+              <Settings className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">API key</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Collapsible Advanced API Key Panel */}
+        {showAdvancedKey && (
+          <section
+            aria-label="API key settings"
+            className="px-4 py-4 border-b border-border bg-background space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-primary">API key settings (Advanced)</h2>
+                <p className="study-meta mt-0.5">
+                  Bring your own Gemini API key stored only in this browser. The key is verified before JARVIS shows Connected.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedKey(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-study text-secondary hover:text-primary"
+                aria-label="Close API key settings"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <label htmlFor="jarvis-api-key" className="sr-only">Gemini API key</label>
+              <input
+                id="jarvis-api-key"
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => {
+                  setApiKeyInput(e.target.value);
+                  setConnectionError('');
+                  if (e.target.value.trim() && connectionState === 'setup_required') {
+                    setConnectionState('ready_to_test');
+                  }
+                }}
+                placeholder="Paste your Gemini API key..."
+                autoComplete="off"
+                className="study-input flex-1 font-mono text-sm"
+              />
+              <button
+                type="button"
+                onClick={verifyAndConnectKey}
+                disabled={connectionState === 'connecting'}
+                className="study-action flex-shrink-0"
+              >
+                {connectionState === 'connecting' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Testing...</span>
+                  </>
+                ) : (
+                  'Verify & connect'
+                )}
+              </button>
+              {savedKey && (
+                <button
+                  type="button"
+                  onClick={removeApiKey}
+                  className="study-action-secondary text-danger hover:border-danger flex-shrink-0"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 study-meta">
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-accent hover:underline font-medium"
+              >
+                Get a free key from Google AI Studio
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+              <Link href="/library" className="text-secondary hover:text-primary underline">
+                Continue browsing materials without AI
+              </Link>
+            </div>
+
+            {connectionError && (
+              <div role="alert" className="flex items-start gap-2 p-2.5 rounded-study bg-danger/10 border border-danger/30 text-danger text-sm">
+                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{connectionError}</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Messages / Welcome View */}
+        <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4">
+          {messages.length === 0 ? (
+            <div className="max-w-2xl mx-auto space-y-6">
+              <div className="text-center space-y-2 pt-2">
+                <div className="w-12 h-12 rounded-xl bg-accent/10 border border-accent/20 text-accent flex items-center justify-center mx-auto">
+                  <Bot className="w-6 h-6" aria-hidden="true" />
+                </div>
+                <h2 className="study-section-title">
+                  {activeSubjectLabel ? `Ask about ${activeSubjectLabel}` : 'What are you studying today?'}
+                </h2>
+                <p className="study-meta text-sm">
+                  Answers pull from uploaded course materials first and clearly show when general knowledge is used.
+                </p>
+              </div>
+
+              {/* Contextual Prompt Suggestions */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {suggestedPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => sendMessage(prompt)}
+                    className="study-surface-interactive p-3.5 text-left text-sm font-medium text-primary min-h-[48px] cursor-pointer"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+
+              {/* Clearly Labeled Sample Q&A Preview (Expo-ready, honest — NOT fake live AI!) */}
+              <div className="rounded-study bg-background border border-border p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[12px] font-semibold text-secondary">
+                    Sample preview — example format only (not a live AI response)
+                  </span>
+                  {connectionState === 'setup_required' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedKey(true)}
+                      className="text-[13px] font-medium text-accent hover:underline cursor-pointer"
+                    >
+                      Connect API key to ask live
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2.5 text-sm">
+                  <div className="flex justify-end">
+                    <div className="px-3.5 py-2 rounded-study bg-accent text-on-accent font-medium max-w-[90%]">
+                      Explain normalization in 2 lines for my DBMS exam.
+                    </div>
                   </div>
-
-                  <div className="space-y-4">
-                    <div className={`rounded-3xl border p-5 ${step1Complete ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-custom bg-zinc-950/60'}`}>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className={`flex h-10 w-10 items-center justify-center rounded-2xl ${step1Complete ? 'bg-emerald-500/10 text-emerald-400' : 'bg-zinc-900 text-indigo-400'}`}>
-                            {step1Complete ? <CheckCircle2 className="w-5 h-5" /> : <span className="text-sm font-bold">1</span>}
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-semibold text-primary">STEP 1</h3>
-                            <p className="text-sm text-secondary">Open Google AI Studio</p>
-                          </div>
-                        </div>
-                        {step1Complete && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
-                      </div>
-                      <a
-                        href="https://aistudio.google.com/app/apikey"
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => setHasOpenedStudio(true)}
-                        className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 transition"
-                      >
-                        Open Google AI Studio <ArrowRight className="w-4 h-4" />
-                      </a>
-                    </div>
-
-                    <div className={`rounded-3xl border p-5 ${step2Complete ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-custom bg-zinc-950/60'}`}>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className={`flex h-10 w-10 items-center justify-center rounded-2xl ${step2Complete ? 'bg-emerald-500/10 text-emerald-400' : 'bg-zinc-900 text-indigo-400'}`}>
-                            {step2Complete ? <CheckCircle2 className="w-5 h-5" /> : <span className="text-sm font-bold">2</span>}
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-semibold text-primary">STEP 2</h3>
-                            <p className="text-sm text-secondary">Create your API Key</p>
-                          </div>
-                        </div>
-                        {step2Complete && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
-                      </div>
-                    </div>
-
-                    <div className={`rounded-3xl border p-5 ${step3Complete ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-custom bg-zinc-950/60'}`}>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className={`flex h-10 w-10 items-center justify-center rounded-2xl ${step3Complete ? 'bg-emerald-500/10 text-emerald-400' : 'bg-zinc-900 text-indigo-400'}`}>
-                            {step3Complete ? <CheckCircle2 className="w-5 h-5" /> : <span className="text-sm font-bold">3</span>}
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-semibold text-primary">STEP 3</h3>
-                            <p className="text-sm text-secondary">Copy your API Key</p>
-                          </div>
-                        </div>
-                        {step3Complete && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
-                      </div>
-                    </div>
-
-                    <div className={`rounded-3xl border p-5 ${step4Complete ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-custom bg-zinc-950/60'}`}>
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className={`flex h-10 w-10 items-center justify-center rounded-2xl ${step4Complete ? 'bg-emerald-500/10 text-emerald-400' : 'bg-zinc-900 text-indigo-400'}`}>
-                            {step4Complete ? <CheckCircle2 className="w-5 h-5" /> : <span className="text-sm font-bold">4</span>}
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-semibold text-primary">STEP 4</h3>
-                            <p className="text-sm text-secondary">Paste it below and click Activate</p>
-                          </div>
-                        </div>
-                        {step4Complete && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
-                      </div>
-                      <div className="mt-4 space-y-3">
-                        <input
-                          type="text"
-                          value={apiKey}
-                          onChange={(e) => { setApiKey(e.target.value); setKeyErrorMessage(''); }}
-                          placeholder="Paste your API key here"
-                          className="w-full rounded-xl border border-custom bg-zinc-950/60 px-4 py-3 text-sm text-primary placeholder:text-muted-custom focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                        />
-                        {keyErrorMessage && (
-                          <p className="text-sm text-rose-400">{keyErrorMessage}</p>
-                        )}
-                        <button
-                          onClick={saveApiKey}
-                          className="w-full rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 text-sm font-semibold text-zinc-950 px-4 py-3 shadow-sm"
-                        >
-                          Activate JARVIS
-                        </button>
-                        {savedKey && (
-                          <button
-                            onClick={removeApiKey}
-                            className="w-full rounded-xl border border-red-500/30 bg-red-500/5 text-sm font-semibold text-red-300 px-4 py-3 hover:bg-red-500/10 transition"
-                          >
-                            Remove API Key
-                          </button>
-                        )}
-                      </div>
+                  <div className="p-3.5 rounded-study bg-surface border border-border space-y-2">
+                    <p className="text-primary leading-relaxed">
+                      Normalization organizes database tables to reduce duplicate data and prevent update, insert, and delete anomalies by splitting related data into well-structured tables (1NF, 2NF, 3NF, BCNF).
+                    </p>
+                    <div className="pt-2 border-t border-border flex flex-wrap items-center gap-2 study-meta">
+                      <span className="inline-flex items-center gap-1 font-medium text-success">
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        Course source example:
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-background border border-border">
+                        <FileText className="w-3 h-3" aria-hidden="true" />
+                        DBMS Unit 3 · Normalization (Page 1)
+                      </span>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        ) : (
-          <>
-            {keyProblem && (
-              <button
-                onClick={() => setShowSetupScreen(true)}
-                className="mb-4 w-full rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left text-sm text-amber-300 hover:border-amber-400 hover:text-white transition"
-              >
-                Your API key has an issue. Click here to update it.
-              </button>
-            )}
-            <div className="flex-1 overflow-y-auto min-h-0 mb-4 space-y-4 pr-1.5 scrollbar-thin">
-              {messages.length === 0 && (
-                <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-                  <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 mb-4 animate-bounce">
-                    <Bot className="w-7 h-7" />
-                  </div>
-                  <h2 className="text-base font-bold text-primary mb-1">Your Personal Academic Tutor</h2>
-                  <p className="text-xs text-secondary leading-relaxed">
-                    Ask queries about your VJIT syllabus, request exam question trends, or summarize files.
-                    The AI will automatically pull contexts from your uploaded branch notes!
-                  </p>
-                </div>
-              )}
-
+          ) : (
+            <div className="max-w-3xl mx-auto space-y-4">
               {messages.map((msg, i) => (
-                <motion.div
+                <div
                   key={i}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] md:max-w-[80%] px-4 py-3 rounded-2xl text-sm leading-relaxed relative group ${
+                    className={`max-w-[92%] sm:max-w-[82%] px-4 py-3 rounded-study text-sm leading-relaxed ${
                       msg.role === 'user'
-                        ? 'gradient-accent text-white shadow-md'
-                        : 'bg-card-custom border border-custom text-primary'
+                        ? 'bg-accent text-on-accent font-medium'
+                        : msg.isError
+                          ? 'bg-danger/10 border border-danger/30 text-danger'
+                          : 'bg-background border border-border text-primary'
                     }`}
                   >
-                    {msg.role === 'assistant' && msg.content ? (
-                      <div>
+                    {msg.role === 'assistant' ? (
+                      <div className="space-y-3">
+                        {!msg.isError && msg.grounded === false && (
+                          <p className="text-[12px] font-medium text-warning pb-2 border-b border-border">
+                            General AI answer — no matching uploaded course material was found for this question.
+                          </p>
+                        )}
+                        {!msg.isError && msg.grounded && (
+                          <p className="text-[12px] font-medium text-success pb-2 border-b border-border inline-flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Grounded in uploaded course materials
+                          </p>
+                        )}
+
                         <div
-                          className="prose prose-invert text-xs sm:text-sm space-y-2"
-                          dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
+                          className="space-y-1.5 break-words"
+                          dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(msg.content) }}
                         />
-                        {/* 1-Click Thumbs Up / Down Feedback Bar */}
-                        {msg.queryLogId && (
-                          <div className="mt-3 pt-2 border-t border-zinc-800/60 flex items-center gap-3 text-xs text-muted-custom">
-                            <span className="text-[11px]">Was this helpful?</span>
+
+                        {msg.citations && msg.citations.length > 0 && (
+                          <div className="pt-2.5 border-t border-border space-y-1.5">
+                            <p className="study-meta font-medium text-primary">Sources used</p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.citations.map((cit, ci) => (
+                                <a
+                                  key={`${cit.fileName}-${ci}`}
+                                  href={cit.webViewLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-accent study-meta text-primary transition-colors"
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                                  <span className="truncate max-w-[200px]">{cit.fileName}</span>
+                                  {cit.pageNumber != null && (
+                                    <span className="text-secondary">p. {cit.pageNumber}</span>
+                                  )}
+                                  <ExternalLink className="w-3 h-3 text-secondary" aria-hidden="true" />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {msg.queryLogId && !msg.isError && (
+                          <div className="pt-2 border-t border-border flex items-center gap-2 study-meta">
+                            <span>Helpful?</span>
                             <button
+                              type="button"
                               onClick={() => handleFeedback(i, msg.queryLogId, 'up')}
-                              className={`p-1 rounded hover:bg-zinc-800 transition ${
-                                msg.feedback === 'up' ? 'text-emerald-400 font-bold' : 'text-zinc-400 hover:text-emerald-400'
+                              aria-label="Mark response as helpful"
+                              aria-pressed={msg.feedback === 'up'}
+                              className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg border cursor-pointer ${
+                                msg.feedback === 'up'
+                                  ? 'border-success text-success bg-success/10'
+                                  : 'border-border text-secondary hover:text-primary'
                               }`}
-                              title="Thumbs up"
                             >
-                              <ThumbsUp className="w-3.5 h-3.5" />
+                              <ThumbsUp className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleFeedback(i, msg.queryLogId, 'down')}
-                              className={`p-1 rounded hover:bg-zinc-800 transition ${
-                                msg.feedback === 'down' ? 'text-rose-400 font-bold' : 'text-zinc-400 hover:text-rose-400'
+                              aria-label="Mark response as not helpful"
+                              aria-pressed={msg.feedback === 'down'}
+                              className={`min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg border cursor-pointer ${
+                                msg.feedback === 'down'
+                                  ? 'border-danger text-danger bg-danger/10'
+                                  : 'border-border text-secondary hover:text-primary'
                               }`}
-                              title="Thumbs down"
                             >
-                              <ThumbsDown className="w-3.5 h-3.5" />
+                              <ThumbsDown className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         )}
                       </div>
                     ) : (
-                      msg.content || (
-                        <span className="flex items-center gap-1.5 text-muted-custom">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Thinking...
-                        </span>
-                      )
+                      <span className="whitespace-pre-wrap break-words">{msg.content}</span>
                     )}
                   </div>
-                </motion.div>
+                </div>
               ))}
 
-              {loading && messages[messages.length - 1]?.role !== 'assistant' && (
+              {loading && (
                 <div className="flex justify-start">
-                  <div className="px-4 py-3 rounded-2xl bg-card-custom border border-custom text-sm text-muted-custom flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Thinking...
+                  <div className="px-4 py-3 rounded-study bg-background border border-border text-sm text-secondary inline-flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-accent" aria-hidden="true" />
+                    <span>Checking course notes and preparing answer…</span>
                   </div>
                 </div>
               )}
-
               <div ref={bottomRef} />
             </div>
+          )}
+        </div>
 
-            <div className="flex-shrink-0 pt-2 border-t border-custom flex items-center gap-2">
+        {/* Editable Scope Bar + Composer */}
+        <div className="border-t border-border bg-surface px-4 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowScopeEditor((v) => !v)}
+              aria-expanded={showScopeEditor}
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline cursor-pointer"
+            >
+              <span>{scopeSummary}</span>
+              {showScopeEditor ? (
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+
+            <label
+              htmlFor="jarvis-search-all"
+              className="inline-flex items-center gap-2 text-[13px] font-medium text-secondary hover:text-primary cursor-pointer min-h-[32px]"
+            >
               <input
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && sendMessage()}
-                placeholder="Ask JARVIS or search notes..."
-                className={`${inputClass} flex-1`}
+                id="jarvis-search-all"
+                type="checkbox"
+                checked={searchAll}
+                onChange={(e) => setSearchAll(e.target.checked)}
+                className="w-4 h-4 rounded border-control-border accent-accent cursor-pointer"
               />
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                onClick={sendMessage}
-                disabled={!input.trim() || loading}
-                className="w-11 h-11 flex-shrink-0 rounded-xl gradient-accent text-white disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md flex items-center justify-center cursor-pointer"
+              <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Search all semesters and branches</span>
+            </label>
+          </div>
+
+          {showScopeEditor && !searchAll && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <select
+                aria-label="JARVIS branch scope"
+                value={scopeBranch}
+                onChange={(e) => {
+                  setScopeBranch(e.target.value);
+                  setScopeSubject('');
+                }}
+                className="study-select min-h-[40px]"
               >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-5 h-5" />}
-              </motion.button>
+                {BRANCHES.map((b) => (
+                  <option key={b.id} value={b.id}>{b.short}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="JARVIS semester scope"
+                value={String(scopeSemester)}
+                onChange={(e) => {
+                  setScopeSemester(Number(e.target.value));
+                  setScopeSubject('');
+                }}
+                className="study-select min-h-[40px]"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
+                  <option key={sem} value={String(sem)}>{getSemesterMeta(sem).fullLabel}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="JARVIS subject scope"
+                value={scopeSubject}
+                onChange={(e) => setScopeSubject(e.target.value)}
+                className="study-select min-h-[40px]"
+              >
+                <option value="">All subjects in term</option>
+                {scopeSubjectsList.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
             </div>
-          </>
-        )}
+          )}
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="jarvis-composer" className="sr-only">
+              Ask JARVIS a question
+            </label>
+            <input
+              id="jarvis-composer"
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && sendMessage()}
+              placeholder={
+                activeSubjectLabel
+                  ? `Ask about ${activeSubjectLabel}...`
+                  : 'Ask a question about your syllabus or notes...'
+              }
+              className="study-input flex-1"
+            />
+            <button
+              type="button"
+              onClick={() => sendMessage()}
+              disabled={!input.trim() || loading}
+              className="study-action flex-shrink-0"
+              aria-label="Send question to JARVIS"
+            >
+              {loading ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
+  );
+}
+
+export default function AIPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-5xl mx-auto w-full px-4 py-8 space-y-4">
+          <div className="skeleton h-12 w-full rounded-study" />
+          <div className="skeleton h-80 w-full rounded-study" />
+        </div>
+      }
+    >
+      <AIPageContent />
+    </Suspense>
   );
 }

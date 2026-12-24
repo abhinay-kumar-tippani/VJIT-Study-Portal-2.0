@@ -1,178 +1,175 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { motion } from 'framer-motion';
-import { Code2, Brain, BarChart3, Monitor, ArrowRight, Sparkles } from 'lucide-react';
-
-function pluralStudents(count: number): string {
-  return `${count} student${count !== 1 ? 's' : ''}`;
-}
-
-const BRANCHES = [
-  {
-    id: 'CSE',
-    label: 'Computer Science',
-    short: 'CSE',
-    icon: Code2,
-    desc: 'Core CS — DS, Algorithms, OS, Networks, DBMS',
-  },
-  {
-    id: 'CSE-AIML',
-    label: 'Artificial Intelligence & Machine Learning',
-    short: 'CSE-AIML',
-    icon: Brain,
-    desc: 'ML, Deep Learning, NLP, Computer Vision',
-  },
-  {
-    id: 'CSE-DS',
-    label: 'Data Science',
-    short: 'CSE-DS',
-    icon: BarChart3,
-    desc: 'Statistics, Big Data, Analytics, Visualization',
-  },
-  {
-    id: 'IT',
-    label: 'Information Technology',
-    short: 'IT',
-    icon: Monitor,
-    desc: 'Web Tech, Networking, Cloud, Security',
-  },
-];
-
-const BRANCH_HIGHLIGHT = 'bg-[rgb(var(--accent)_/_0.1)] border-[rgb(var(--accent)_/_0.25)] text-[rgb(var(--accent-hover))]';
-
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.1 } },
-};
-
-const item = {
-  hidden: { opacity: 0, y: 24 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.5, ease: [0.16, 1, 0.3, 1] } },
-};
+import { ArrowRight, Search, FileText, Clock, BookOpen, Bot } from 'lucide-react';
+import { BRANCHES, getBranchCoverageSummary } from '@/lib/subjects';
+import { SUPPORTED_COHORTS_SUMMARY } from '@/lib/branch';
+import { usePreferences, useStudyContext } from '@/components/providers/AppProviders';
+import { CoverageBadge } from '@/components/ui/StatusState';
 
 export default function HomePage() {
+  const { session, sessionLoaded } = usePreferences();
+  const { openSearch } = useStudyContext();
+  const [shortcutHint, setShortcutHint] = useState('Ctrl+K');
   const [userCount, setUserCount] = useState<number | null>(null);
-  const [branchCounts, setBranchCounts] = useState<Record<string, number>>({
-    'CSE': 0,
-    'CSE-AIML': 0,
-    'CSE-DS': 0,
-    'IT': 0,
-  });
 
   useEffect(() => {
-    const fetchStats = () => {
-      fetch('/api/stats')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) {
-            setUserCount(data.totalUsers);
-            if (data.branchCounts) {
-              setBranchCounts(data.branchCounts);
-            }
-          }
-        })
-        .catch((err) => console.error('[Stats fetch error]', err));
-    };
+    const isMac = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
+    setShortcutHint(isMac ? '⌘K' : 'Ctrl+K');
+  }, []);
 
-    fetchStats();
-    const interval = setInterval(fetchStats, 10000);
-    return () => clearInterval(interval);
+  useEffect(() => {
+    fetch('/api/stats')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (typeof data?.totalUsers === 'number' && data.totalUsers > 0) {
+          setUserCount(data.totalUsers);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   return (
-    <div className="flex-1 px-4 sm:px-6 md:px-8 py-4 sm:py-6 bg-grid-pattern flex flex-col justify-center">
-      {/* Hero */}
-      <motion.div
-        initial={{ opacity: 0, y: -16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-        className="mb-6 sm:mb-8 text-center max-w-2xl mx-auto px-1"
-      >
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full glass border border-custom text-eyebrow mb-4">
-          <Sparkles className="w-3 h-3 text-[rgb(var(--accent-hover))]" />
-          Academic Resource Hub
-        </div>
-        <p className="text-eyebrow text-[rgb(var(--accent-hover))] mb-1">VJIT Study Portal 2.0</p>
-        <h1 className="text-hero mb-2">
-          <span className="gradient-text">All your resources in one place</span>
+    <div className="max-w-5xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-10">
+      {/* Focused Hero */}
+      <section className="space-y-5 max-w-2xl">
+        <h1 className="study-title">
+          Find your notes, previous papers and study materials.
         </h1>
-        <p className="text-secondary text-base sm:text-lg px-2">
-          Notes, PYQs, Question Banks, and AI-powered study assistance.
+        <p className="text-base text-secondary leading-relaxed">
+          Organized by branch, semester, and unit for Vidya Jyothi Institute of Technology students—with direct access to regular and supplementary exam papers.
         </p>
 
-        {userCount !== null && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="inline-flex items-center gap-2 mt-4 px-4 py-1.5 rounded-full glass border border-custom text-[rgb(var(--accent-hover))] text-xs font-semibold"
-          >
-            <span className="h-2 w-2 rounded-full bg-[rgb(var(--accent-emerald))]" />
-            <span>{pluralStudents(userCount)} joined the portal</span>
-          </motion.div>
-        )}
-        <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center items-stretch sm:items-center px-2">
-          <Link href="/login" className="w-full sm:w-auto">
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              className="w-full sm:w-auto px-6 py-3 min-h-[44px] rounded-xl gradient-accent text-white font-semibold text-sm glow-accent disabled:opacity-60"
-            >
-              Sign In
-            </motion.button>
-          </Link>
-          <Link href="/signup" className="w-full sm:w-auto">
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              className="w-full sm:w-auto px-6 py-3 min-h-[44px] rounded-xl bg-white/5 border border-white/[0.12] text-primary font-semibold text-sm hover:bg-white/10 hover:border-white/20 transition-all"
-            >
-              Create Account
-            </motion.button>
-          </Link>
+        {/* Direct Search Entry */}
+        <button
+          type="button"
+          onClick={openSearch}
+          className="w-full min-h-[52px] px-4 rounded-study bg-surface border border-control-border/65 hover:border-accent flex items-center gap-3 text-left transition-colors cursor-pointer"
+          aria-label="Search subjects or papers"
+        >
+          <Search className="w-5 h-5 text-secondary flex-shrink-0" aria-hidden="true" />
+          <span className="flex-1 text-base text-secondary truncate">
+            Search subjects (e.g. DBMS PYQs, CN Unit 2, DM)
+          </span>
+          <kbd className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-background border border-border text-[12px] font-mono text-secondary">
+            {shortcutHint}
+          </kbd>
+        </button>
+
+        {/* Auth-Aware Actions (single styled link per destination — no nested buttons!) */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+          {sessionLoaded && session ? (
+            <>
+              <Link href="/dashboard" className="study-action">
+                <span>Continue studying</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+              <Link href="/library" className="study-action-secondary">
+                <span>Browse materials</span>
+              </Link>
+            </>
+          ) : sessionLoaded ? (
+            <>
+              <Link href="/login" className="study-action">
+                <span>Sign in</span>
+              </Link>
+              <Link href="/signup" className="study-action-secondary">
+                <span>Create account</span>
+              </Link>
+            </>
+          ) : (
+            <div className="flex gap-3">
+              <div className="skeleton h-[44px] w-32 rounded-study" />
+              <div className="skeleton h-[44px] w-36 rounded-study" />
+            </div>
+          )}
         </div>
-      </motion.div>
 
-      {/* Branch Grid */}
-      <motion.div
-        variants={container}
-        initial="hidden"
-        animate="show"
-        className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 max-w-4xl mx-auto items-stretch w-full"
-      >
-        {BRANCHES.map((branch) => (
-          <motion.div key={branch.id} variants={item} className="h-full">
-            <Link href={`/branch/${branch.id}`} className="h-full block">
-              <motion.div
-                whileHover={{ y: -2 }}
-                whileTap={{ scale: 0.99 }}
-                className="card-hover p-4 sm:p-5 cursor-pointer group h-full flex flex-col"
+        <p className="study-meta">
+          {SUPPORTED_COHORTS_SUMMARY}
+          {userCount !== null
+            ? ` · ${userCount.toLocaleString('en-IN')} registered student${userCount === 1 ? '' : 's'}`
+            : ''}
+        </p>
+      </section>
+
+      {/* Available Branches (Academic Coverage instead of student totals!) */}
+      <section aria-labelledby="branches-heading" className="space-y-4">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <h2 id="branches-heading" className="study-section-title">
+              Available branches
+            </h2>
+            <p className="study-meta mt-0.5">
+              Supported semesters: 2-2 (Semester 4) and 3-1 (Semester 5). Other semesters coming soon.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {BRANCHES.map((branch) => {
+            const cov = getBranchCoverageSummary(branch.id);
+            return (
+              <Link
+                key={branch.id}
+                href={`/branch/${branch.id}`}
+                className="study-surface-interactive p-5 flex flex-col justify-between gap-3"
               >
-                <div className="flex items-start justify-between mb-3 flex-shrink-0">
-                  <div className="w-12 h-12 rounded-2xl gradient-accent flex items-center justify-center shadow-lg">
-                    <branch.icon className="w-6 h-6 text-white" />
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-muted-custom group-hover:text-[rgb(var(--accent-hover))] transition-all duration-150 group-hover:translate-x-1" />
-                </div>
-
-                <div className="flex-grow">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="font-mono text-xs font-bold text-[rgb(var(--accent-hover))]">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="font-mono text-[13px] font-semibold text-accent">
                       {branch.short}
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shadow-sm flex items-center gap-1.5 ${BRANCH_HIGHLIGHT}`}>
-                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                      {pluralStudents(branchCounts[branch.id] ?? 0)}
-                    </span>
+                    <h3 className="text-base font-semibold text-primary mt-0.5">
+                      {branch.fullName}
+                    </h3>
                   </div>
-                  <h2 className="text-section mb-2">{branch.label}</h2>
+                  <CoverageBadge
+                    status={cov.hasPartial ? 'partial' : 'available'}
+                    label={cov.hasPartial ? 'Partial Sem 5' : 'Available'}
+                  />
                 </div>
-              </motion.div>
-            </Link>
-          </motion.div>
-        ))}
-      </motion.div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-border study-meta">
+                  <span className="truncate">{cov.summaryText}</span>
+                  <span className="inline-flex items-center gap-1 text-accent font-medium flex-shrink-0">
+                    Browse
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* What's Inside (concise, scannable, single Lucide icon style) */}
+      <section aria-labelledby="features-heading" className="border-t border-border pt-8">
+        <h2 id="features-heading" className="sr-only">Portal features</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          <div className="space-y-1.5">
+            <Clock className="w-5 h-5 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-primary">Regular &amp; supply papers</h3>
+            <p className="study-meta">Filtered by exam type, month, and year with readable titles.</p>
+          </div>
+          <div className="space-y-1.5">
+            <FileText className="w-5 h-5 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-primary">Unit-wise notes</h3>
+            <p className="study-meta">Sorted from Unit 1 to Unit 5 with verified file sizes before opening.</p>
+          </div>
+          <div className="space-y-1.5">
+            <BookOpen className="w-5 h-5 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-primary">Flexible semester browsing</h3>
+            <p className="study-meta">Revisit older semester material without changing your saved term.</p>
+          </div>
+          <div className="space-y-1.5">
+            <Bot className="w-5 h-5 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-primary">JARVIS study assistant</h3>
+            <p className="study-meta">Ask questions scoped to your current subject and see source citations.</p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

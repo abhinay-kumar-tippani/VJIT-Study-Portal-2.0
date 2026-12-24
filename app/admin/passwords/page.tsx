@@ -285,7 +285,7 @@ export default function PasswordsPage() {
                           Admin
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-zinc-500/20 text-zinc-400 text-[10px] font-bold w-fit block">
+                        <span className="px-2 py-0.5 rounded-full bg-surface-hover border border-border text-secondary text-[12px] font-medium w-fit block">
                           Student
                         </span>
                       )}

@@ -1,121 +1,262 @@
 'use client';
 
-import { useParams } from 'next/navigation';
+import { useEffect } from 'react';
+import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { motion } from 'framer-motion';
-import { ChevronRight, FlaskConical, BookOpen, Clock } from 'lucide-react';
-
-import { ACTIVE_SEM, getBranchSubjects } from '@/lib/subjects';
+import { ChevronRight, RotateCcw } from 'lucide-react';
+import {
+  getAvailableSemesters,
+  getSemesterCoverage,
+  getSemesterMeta,
+  groupBranchSubjects,
+} from '@/lib/subjects';
 import { SubjectCard } from '@/components/ui/SubjectCard';
+import { BranchSelect, SemesterSelect } from '@/components/ui/StudySelects';
+import { CoverageBadge, StudyStatePanel } from '@/components/ui/StatusState';
+import { usePreferences, useStudyContext } from '@/components/providers/AppProviders';
 
-// ─── Helpers ───────────────────────────────────────────────────────────────────
-const container = { hidden: {}, show: { transition: { staggerChildren: 0.07 } } };
-
-
-// ─── Page ──────────────────────────────────────────────────────────────────────
 export default function SemesterPage() {
   const { branch, sem } = useParams<{ branch: string; sem: string }>();
-  const semester  = Number(sem);
-  const subjects  = getBranchSubjects(branch, semester);
-  const isActive  = !!subjects && (subjects.theory.length > 0 || (subjects.lab?.length ?? 0) > 0);
-  const hasLabs   = !!subjects?.lab?.length;
+  const router = useRouter();
+  const { preferences, togglePin, isPinned } = usePreferences();
+  const { setStudyContext, openReportModal } = useStudyContext();
+
+  const decodedBranch = decodeURIComponent(branch || 'CSE-AIML');
+  const semester = Number(sem);
+  const meta = getSemesterMeta(semester);
+  const coverage = getSemesterCoverage(decodedBranch, semester);
+  const grouped = groupBranchSubjects(decodedBranch, semester);
+  const availableSems = getAvailableSemesters(decodedBranch);
+
+  const isHomeTerm =
+    decodedBranch === preferences.academicBranch && semester === preferences.academicSemester;
+  const homeSemMeta = getSemesterMeta(preferences.academicSemester);
+
+  useEffect(() => {
+    setStudyContext({ branch: decodedBranch, semester });
+  }, [decodedBranch, semester, setStudyContext]);
 
   return (
-    <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-10">
+    <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
       {/* Breadcrumb */}
-      <motion.div
-        initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-        className="flex items-center gap-2 text-xs text-muted-custom mb-6"
-      >
-        <Link href="/dashboard" className="hover:text-primary transition-colors">Dashboard</Link>
-        <ChevronRight className="w-3 h-3" />
-        <Link href={`/branch/${branch}`} className="hover:text-primary transition-colors">{branch}</Link>
-        <ChevronRight className="w-3 h-3" />
-        <span className="text-primary font-medium">Semester {semester}</span>
-      </motion.div>
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 study-meta flex-wrap">
+        <Link href="/dashboard" className="hover:text-accent">Dashboard</Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <Link href={`/branch/${encodeURIComponent(decodedBranch)}`} className="hover:text-accent">
+          {decodedBranch}
+        </Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <span className="text-primary font-medium">{meta.shortLabel}</span>
+      </nav>
 
-      {/* Header */}
-      <motion.div initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} className="mb-10">
-        <h1 className="text-page-h1">
-          Semester {semester} — {branch}
-        </h1>
-        <p className="text-secondary mt-1">
-          {isActive && subjects
-            ? 'Select a subject to view notes, PYQs, question banks and more'
-            : 'Content for this semester is coming soon'}
-        </p>
-      </motion.div>
-
-      {/* ── ACTIVE: show subjects ── */}
-      {isActive && subjects ? (
-        <>
-          {/* Theory */}
-          <div className={hasLabs ? 'mb-8' : ''}>
-            {hasLabs && (
-              <div className="flex items-center gap-2 mb-4">
-                <BookOpen className="w-4 h-4 text-[rgb(var(--accent-hover))]" />
-                <h2 className="text-eyebrow text-secondary">Theory Subjects</h2>
-                <span className="px-2 py-0.5 rounded-full bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-xs font-medium">
-                  {subjects.theory.length}
-                </span>
-              </div>
-            )}
-            <motion.div
-              variants={container} initial="hidden" animate="show"
-              className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4"
-            >
-              {subjects.theory.map((s, i) => (
-                <SubjectCard key={s.id} id={s.id} label={s.label} short={s.short} branch={branch} semester={semester} type="theory" index={i + 1} />
-              ))}
-            </motion.div>
+      {/* Header + Real Branch & Term Switchers */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-border">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="study-title">{meta.fullLabel}</h1>
+            <CoverageBadge status={coverage.status} label={coverage.label} />
           </div>
+          <p className="study-meta text-sm mt-1">
+            {decodedBranch}
+            {!isHomeTerm ? ` · Browsing temporarily (home semester: ${homeSemMeta.shortLabel})` : ' · Your saved academic semester'}
+          </p>
+        </div>
 
-          {/* Lab (only if the branch has labs defined) */}
-          {hasLabs && (
-            <div>
-              <div className="flex items-center gap-2 mb-4">
-                <FlaskConical className="w-4 h-4 text-[rgb(var(--accent-hover))]" />
-                <h2 className="text-eyebrow text-secondary">Lab Subjects</h2>
-                <span className="px-2 py-0.5 rounded-full bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-xs font-medium">
-                  {subjects.lab!.length}
-                </span>
-              </div>
-              <motion.div
-                variants={container} initial="hidden" animate="show"
-                className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4"
-              >
-                {subjects.lab!.map((s, i) => (
-                  <SubjectCard key={s.id} id={s.id} label={s.label} short={s.short} branch={branch} semester={semester} type="lab" index={i + 1} />
+        <div className="flex flex-wrap items-center gap-2">
+          <BranchSelect
+            id="sem-branch-switcher"
+            label="Switch branch"
+            value={decodedBranch}
+            onChange={(b) => router.push(`/branch/${encodeURIComponent(b)}/semester/${semester}`)}
+            className="w-36"
+          />
+          <SemesterSelect
+            id="sem-term-switcher"
+            label="Switch semester"
+            branch={decodedBranch}
+            value={semester}
+            onChange={(s) => router.push(`/branch/${encodeURIComponent(decodedBranch)}/semester/${s}`)}
+            className="w-60"
+          />
+          {!isHomeTerm && (
+            <Link
+              href={`/branch/${encodeURIComponent(preferences.academicBranch)}/semester/${preferences.academicSemester}`}
+              className="study-action-secondary"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>Return to my semester</span>
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {/* Category Jump Links (fast mobile lab access!) */}
+      {grouped && (grouped.pe.length > 0 || grouped.oe.length > 0 || grouped.lab.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {grouped.theory.length > 0 && (
+            <a href="#sem-theory" className="px-3 min-h-[40px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-secondary hover:text-primary">
+              Theory ({grouped.theory.length})
+            </a>
+          )}
+          {grouped.pe.length > 0 && (
+            <a href="#sem-pe" className="px-3 min-h-[40px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-secondary hover:text-primary">
+              Professional electives ({grouped.pe.length})
+            </a>
+          )}
+          {grouped.oe.length > 0 && (
+            <a href="#sem-oe" className="px-3 min-h-[40px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-secondary hover:text-primary">
+              Open electives ({grouped.oe.length})
+            </a>
+          )}
+          {grouped.lab.length > 0 && (
+            <a href="#sem-labs" className="px-3 min-h-[40px] inline-flex items-center rounded-full bg-surface border border-border hover:bg-surface-hover text-[13px] font-medium text-accent">
+              Labs ({grouped.lab.length})
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* Content */}
+      {!grouped ? (
+        <StudyStatePanel
+          variant="not_published"
+          title={`${decodedBranch} · ${meta.fullLabel} is not published yet`}
+          description="We don't have subjects listed for this semester yet. Choose one of the published semesters below or request this semester."
+          primaryAction={
+            availableSems.length > 0
+              ? {
+                  label: `Browse ${getSemesterMeta(availableSems[0]).shortLabel}`,
+                  href: `/branch/${encodeURIComponent(decodedBranch)}/semester/${availableSems[0]}`,
+                }
+              : { label: 'All branches', href: '/library' }
+          }
+          secondaryAction={{
+            label: 'Request this semester',
+            onClick: () =>
+              openReportModal({
+                branch: decodedBranch,
+                semester,
+                defaultIssueType: 'Missing Study Material',
+                defaultDescription: `Please publish subjects and materials for ${decodedBranch} ${meta.fullLabel}.`,
+              }),
+          }}
+        />
+      ) : (
+        <div className="space-y-7">
+          {grouped.theory.length > 0 && (
+            <section id="sem-theory" className="space-y-3 scroll-mt-20">
+              <h2 className="study-section-title">Theory ({grouped.theory.length})</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {grouped.theory.map((s) => (
+                  <SubjectCard
+                    key={s.id}
+                    id={s.id}
+                    label={s.label}
+                    short={s.short}
+                    branch={decodedBranch}
+                    semester={semester}
+                    type="theory"
+                    pinned={isPinned(s.id, decodedBranch, semester)}
+                    onTogglePin={() =>
+                      togglePin({ id: s.id, label: s.label, short: s.short, branch: decodedBranch, semester })
+                    }
+                  />
                 ))}
-              </motion.div>
+              </div>
+            </section>
+          )}
+
+          {grouped.pe.length > 0 && (
+            <section id="sem-pe" className="space-y-3 scroll-mt-20">
+              <h2 className="study-section-title">Professional electives ({grouped.pe.length})</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {grouped.pe.map((s) => (
+                  <SubjectCard
+                    key={s.id}
+                    id={s.id}
+                    label={s.label}
+                    short={s.short}
+                    branch={decodedBranch}
+                    semester={semester}
+                    type="pe"
+                    pinned={isPinned(s.id, decodedBranch, semester)}
+                    onTogglePin={() =>
+                      togglePin({ id: s.id, label: s.label, short: s.short, branch: decodedBranch, semester })
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {grouped.oe.length > 0 && (
+            <section id="sem-oe" className="space-y-3 scroll-mt-20">
+              <h2 className="study-section-title">Open electives ({grouped.oe.length})</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {grouped.oe.map((s) => (
+                  <SubjectCard
+                    key={s.id}
+                    id={s.id}
+                    label={s.label}
+                    short={s.short}
+                    branch={decodedBranch}
+                    semester={semester}
+                    type="oe"
+                    pinned={isPinned(s.id, decodedBranch, semester)}
+                    onTogglePin={() =>
+                      togglePin({ id: s.id, label: s.label, short: s.short, branch: decodedBranch, semester })
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {grouped.lab.length > 0 && (
+            <section id="sem-labs" className="space-y-3 scroll-mt-20">
+              <h2 className="study-section-title">Laboratories ({grouped.lab.length})</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {grouped.lab.map((s) => (
+                  <SubjectCard
+                    key={s.id}
+                    id={s.id}
+                    label={s.label}
+                    short={s.short}
+                    branch={decodedBranch}
+                    semester={semester}
+                    type="lab"
+                    pinned={isPinned(s.id, decodedBranch, semester)}
+                    onTogglePin={() =>
+                      togglePin({ id: s.id, label: s.label, short: s.short, branch: decodedBranch, semester })
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {coverage.status === 'partial' && (
+            <div className="study-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="study-meta text-sm">
+                Partial catalog: {coverage.label} in {decodedBranch} {meta.shortLabel}. More subjects are being organized.
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  openReportModal({
+                    branch: decodedBranch,
+                    semester,
+                    defaultIssueType: 'Missing Study Material',
+                    defaultDescription: `Please add more subjects for ${decodedBranch} ${meta.fullLabel}.`,
+                  })
+                }
+                className="study-action-secondary flex-shrink-0"
+              >
+                Request missing subjects
+              </button>
             </div>
           )}
-        </>
-      ) : (
-        /* ── COMING SOON ── */
-        <motion.div
-          initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.15 }}
-          className="flex flex-col items-center justify-center py-24 text-center"
-        >
-          <div className="w-20 h-20 rounded-3xl bg-zinc-800/50 border border-custom flex items-center justify-center mb-6">
-            <Clock className="w-9 h-9 text-zinc-500" />
-          </div>
-          <h2 className="text-2xl font-bold text-primary mb-2">Coming Soon</h2>
-          <p className="text-secondary max-w-sm">
-            Resources for{' '}
-            <span className="text-[rgb(var(--accent-hover))] font-medium">{branch} Semester {semester}</span>{' '}
-            are being organized and will be uploaded shortly.
-          </p>
-          <Link href={`/branch/${branch}`}>
-            <motion.button
-              whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-              className="mt-8 px-5 py-2.5 rounded-xl glass border border-custom text-secondary hover:text-primary text-sm font-medium transition-all"
-            >
-              ← Back to Semesters
-            </motion.button>
-          </Link>
-        </motion.div>
+        </div>
       )}
     </div>
   );

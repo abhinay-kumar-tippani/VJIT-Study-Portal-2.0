@@ -2,49 +2,44 @@
 
 import { usePathname } from 'next/navigation';
 
-interface MainWrapperProps {
-  children: React.ReactNode;
-}
+const PUBLIC_PATHS = ['/', '/login', '/signup'];
 
-/**
- * MainWrapper client component that dynamically applies the correct layout margins
- * and padding based on the current active pathname.
- * It prevents the landing and auth pages (which do not have a sidebar) from being pushed
- * to the right, ensuring they are perfectly centered.
- */
 export function MainWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  
-  // Center landing page, login page, and signup page
-  const isAuthOrLanding = pathname === '/' || pathname === '/login' || pathname === '/signup';
+  const isPublic = PUBLIC_PATHS.includes(pathname);
+  const isFullHeightChat = pathname === '/community' || pathname === '/ai';
 
   return (
     <main
-      className={`flex-1 min-h-screen overflow-x-hidden flex flex-col justify-between transition-all duration-300 ${
-        isAuthOrLanding
-          ? 'ml-0 pt-0'
-          : 'ml-0 md:ml-64 pt-16 md:pt-0 pb-[env(safe-area-inset-bottom)]'
+      id="main-content"
+      className={`flex-1 min-h-screen min-w-0 overflow-x-clip flex flex-col ${
+        isPublic
+          ? 'ml-0 pt-16'
+          : isFullHeightChat
+            ? 'ml-0 md:ml-64 pt-16 md:pt-0 pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0'
+            : 'ml-0 md:ml-64 pt-16 md:pt-0 pb-[calc(72px+env(safe-area-inset-bottom))] md:pb-8'
       }`}
     >
-      <div className="flex-1 w-full flex flex-col">
-        {children}
-      </div>
+      <div className="flex-1 w-full flex flex-col min-w-0">{children}</div>
+
       {pathname === '/' && (
-        <footer className="w-full py-8 border-t border-custom bg-card-custom/20 text-center text-xs text-muted-custom mt-auto">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6">
+        <footer className="w-full py-6 border-t border-border bg-surface text-center mt-auto">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 study-meta">
             <p>
-              Built with passion by{' '}
+              VJIT Study Portal · Vidya Jyothi Institute of Technology
+            </p>
+            <p>
+              Built by{' '}
               <a
                 href="https://www.linkedin.com/in/abhinay-kumar-tippani/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-primary hover:text-[rgb(var(--accent-hover))] font-semibold transition-colors underline decoration-dotted underline-offset-4"
+                className="text-accent hover:underline font-medium"
               >
                 Abhinay Kumar
               </a>{' '}
-              · CSE(AI&ML)
+              · CSE-AIML
             </p>
-            <p className="text-[10px] text-muted-custom/60 uppercase tracking-wider font-mono">VJIT Study Portal v2.0</p>
           </div>
         </footer>
       )}

@@ -93,6 +93,7 @@ export default function AdminPage() {
   const [pendingError, setPendingError] = useState('');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [pendingEdits, setPendingEdits] = useState<Record<string, { title: string; unit: string; examType: string; examMonth: string; examYear: string; regulation: string }>>({});
 
   // Issues state
   const [issuesList, setIssuesList] = useState<any[]>([]);
@@ -270,11 +271,25 @@ export default function AdminPage() {
   };
 
   const handleApprove = async (resourceId: string) => {
+    const edited = pendingEdits[resourceId];
     try {
       const res = await fetch('/api/admin/pending', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resourceId, action: 'approve' }),
+        body: JSON.stringify({
+          resourceId,
+          action: 'approve',
+          ...(edited
+            ? {
+                title: edited.title,
+                unit: edited.unit,
+                examType: edited.examType,
+                examMonth: edited.examMonth,
+                examYear: edited.examYear,
+                regulation: edited.regulation,
+              }
+            : {}),
+        }),
       });
       if (res.ok) {
         setPendingList((prev) => prev.filter((item) => item._id !== resourceId));
@@ -550,7 +565,7 @@ export default function AdminPage() {
                                     Admin
                                   </span>
                                 ) : (
-                                  <span className="px-2 py-0.5 rounded-full bg-zinc-500/20 text-zinc-400 text-[10px] font-bold">
+                                  <span className="px-2 py-0.5 rounded-full bg-surface-hover border border-border text-secondary text-[12px] font-medium">
                                     Student
                                   </span>
                                 )}
@@ -657,12 +672,19 @@ export default function AdminPage() {
                               <FileIcon className="w-5 h-5 text-[rgb(var(--accent-hover))]" />
                             </div>
                             <div className="flex-1 min-w-0">
-                              <h3 className="font-bold text-primary text-base truncate" title={res.title}>
+                              <h3 className="font-semibold text-primary text-base line-clamp-2" title={res.title}>
                                 {res.title}
                               </h3>
-                              <span className="inline-block px-2 py-0.5 rounded bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-[10px] font-bold uppercase tracking-wider mt-1">
-                                {res.type === 'qbank' ? 'Question Bank' : res.type === 'pyq' ? 'PYQ' : res.type}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <span className="inline-block px-2 py-0.5 rounded bg-surface-hover border border-border text-accent text-[12px] font-medium">
+                                  {res.type === 'qbank' ? 'Question Bank' : res.type === 'pyq' ? 'PYQ' : res.type === 'textbook' ? 'Textbook' : res.type}
+                                </span>
+                                {/^\d{6,}$/.test(String(res.title || '').replace(/[\s_\-.]/g, '')) && (
+                                  <span className="inline-block px-2 py-0.5 rounded bg-warning/10 border border-warning/30 text-warning text-[12px] font-medium">
+                                    Needs label review
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
 
@@ -695,33 +717,105 @@ export default function AdminPage() {
                           </div>
                         </div>
 
+                        {/* Metadata Verification Fields before Approve (Finding #14) */}
+                        <div className="space-y-2.5 p-3 rounded-study bg-background border border-border mb-4">
+                          <label className="block text-[12px] font-medium text-secondary">
+                            Verified title
+                            <input
+                              type="text"
+                              value={pendingEdits[res._id]?.title ?? res.title ?? ''}
+                              onChange={(e) =>
+                                setPendingEdits((prev) => ({
+                                  ...prev,
+                                  [res._id]: {
+                                    title: e.target.value,
+                                    unit: prev[res._id]?.unit ?? (res.unit ? String(res.unit) : ''),
+                                    examType: prev[res._id]?.examType ?? (res.examType || 'unknown'),
+                                    examMonth: prev[res._id]?.examMonth ?? (res.examMonth || ''),
+                                    examYear: prev[res._id]?.examYear ?? (res.examYear ? String(res.examYear) : ''),
+                                    regulation: prev[res._id]?.regulation ?? (res.regulation || ''),
+                                  },
+                                }))
+                              }
+                              className="study-input mt-1 min-h-[40px] text-sm"
+                            />
+                          </label>
+                          {res.type === 'pyq' && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <select
+                                aria-label="Exam type"
+                                value={pendingEdits[res._id]?.examType ?? (res.examType || 'unknown')}
+                                onChange={(e) =>
+                                  setPendingEdits((prev) => ({
+                                    ...prev,
+                                    [res._id]: {
+                                      title: prev[res._id]?.title ?? res.title ?? '',
+                                      unit: prev[res._id]?.unit ?? '',
+                                      examType: e.target.value,
+                                      examMonth: prev[res._id]?.examMonth ?? (res.examMonth || ''),
+                                      examYear: prev[res._id]?.examYear ?? (res.examYear ? String(res.examYear) : ''),
+                                      regulation: prev[res._id]?.regulation ?? (res.regulation || ''),
+                                    },
+                                  }))
+                                }
+                                className="study-select min-h-[38px] text-[13px]"
+                              >
+                                <option value="unknown">Type unknown</option>
+                                <option value="regular">Regular</option>
+                                <option value="supply">Supplementary</option>
+                                <option value="mid1">Mid 1</option>
+                                <option value="mid2">Mid 2</option>
+                              </select>
+                              <input
+                                type="text"
+                                placeholder="Regulation (e.g. R22)"
+                                value={pendingEdits[res._id]?.regulation ?? (res.regulation || '')}
+                                onChange={(e) =>
+                                  setPendingEdits((prev) => ({
+                                    ...prev,
+                                    [res._id]: {
+                                      title: prev[res._id]?.title ?? res.title ?? '',
+                                      unit: prev[res._id]?.unit ?? '',
+                                      examType: prev[res._id]?.examType ?? (res.examType || 'unknown'),
+                                      examMonth: prev[res._id]?.examMonth ?? (res.examMonth || ''),
+                                      examYear: prev[res._id]?.examYear ?? (res.examYear ? String(res.examYear) : ''),
+                                      regulation: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="study-input min-h-[38px] text-[13px]"
+                              />
+                            </div>
+                          )}
+                        </div>
+
                         {/* Action section */}
                         <div className="space-y-4 pt-4 border-t border-custom mt-auto">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             {/* Preview Button */}
                             <a
                               href={res.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="flex-1 px-4 py-2.5 rounded-xl text-xs font-semibold glass border border-custom text-secondary hover:text-primary transition-all flex items-center justify-center gap-1.5"
+                              className="study-action-secondary flex-1 text-[13px]"
                             >
                               <ExternalLink className="w-4 h-4" /> Preview / Download
                             </a>
 
-                            {/* Reject / Approve action buttons (only if not currently expanding rejection details) */}
+                            {/* Reject / Approve action buttons */}
                             {rejectingId !== res._id && (
                               <>
                                 <button
                                   onClick={() => setRejectingId(res._id)}
-                                  className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 hover:border-red-500/30 transition-all flex items-center justify-center gap-1"
+                                  className="min-h-[44px] px-3.5 rounded-study text-[13px] font-semibold bg-danger/10 border border-danger/30 text-danger hover:bg-danger/20 transition-colors cursor-pointer"
                                 >
-                                  ❌ Reject
+                                  Reject
                                 </button>
                                 <button
                                   onClick={() => handleApprove(res._id)}
-                                  className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20 hover:border-emerald-500/30 transition-all flex items-center justify-center gap-1"
+                                  className="min-h-[44px] px-4 rounded-study text-[13px] font-semibold bg-success/10 border border-success/30 text-success hover:bg-success/20 transition-colors cursor-pointer"
                                 >
-                                  ✅ Approve
+                                  Approve
                                 </button>
                               </>
                             )}
@@ -845,14 +939,19 @@ export default function AdminPage() {
                             {iss.issueType}
                           </span>
                           {iss.subject && (
-                            <span className="px-2 py-0.5 rounded bg-zinc-800 text-secondary text-[10px] font-medium border border-custom animate-fade-in">
+                            <span className="px-2 py-0.5 rounded bg-surface-hover text-primary text-[12px] font-medium border border-border">
                               Subject: {iss.subject}
                             </span>
                           )}
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            isPending ? 'bg-red-500/10 text-red-400 border border-red-500/25 animate-pulse' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/25'
+                          {iss.activeTab && (
+                            <span className="px-2 py-0.5 rounded bg-surface-hover text-secondary text-[12px] font-medium border border-border">
+                              Tab: {iss.activeTab}
+                            </span>
+                          )}
+                          <span className={`px-2 py-0.5 rounded text-[12px] font-semibold ${
+                            isPending ? 'bg-danger/10 text-danger border border-danger/30' : 'bg-success/10 text-success border border-success/30'
                           }`}>
-                            {isPending ? '⏳ Pending' : '✅ Resolved'}
+                            {isPending ? 'Pending' : 'Resolved'}
                           </span>
                         </div>
 
@@ -861,9 +960,15 @@ export default function AdminPage() {
                           <span>Roll No: <strong className="text-primary font-mono">{iss.studentRollNo}</strong></span>
                           <span>Branch: <strong className="text-primary">{iss.branch}</strong></span>
                           <span>Semester: <strong className="text-primary">Sem {iss.semester}</strong></span>
+                          {iss.fileName && <span>File: <strong className="text-primary">{iss.fileName}</strong></span>}
                           <span>Submitted: <strong className="text-primary font-mono">{new Date(iss.createdAt).toLocaleDateString('en-IN')}</strong></span>
+                          {iss.pageUrl && (
+                            <a href={iss.pageUrl} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+                              Source page
+                            </a>
+                          )}
                           {iss.resolvedAt && (
-                            <span className="text-emerald-400 font-bold">Resolved: <strong className="font-mono">{new Date(iss.resolvedAt).toLocaleDateString('en-IN')}</strong></span>
+                            <span className="text-success font-semibold">Resolved: <strong className="font-mono">{new Date(iss.resolvedAt).toLocaleDateString('en-IN')}</strong></span>
                           )}
                         </div>
 
@@ -877,7 +982,7 @@ export default function AdminPage() {
                         {iss.screenshotUrl && (
                           <button
                             onClick={() => setLightboxImage(iss.screenshotUrl)}
-                            className="w-16 h-16 rounded-xl overflow-hidden border border-custom bg-zinc-950 flex-shrink-0 hover:scale-105 active:scale-95 transition-all relative group focus:outline-none"
+                            className="w-16 h-16 rounded-xl overflow-hidden border border-border bg-background flex-shrink-0 hover:opacity-90 transition-opacity relative group"
                             title="Click to zoom screenshot"
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -976,7 +1081,7 @@ export default function AdminPage() {
                       >
                         <div className="flex items-center gap-3">
                           <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                            isToday ? 'bg-[rgb(var(--accent)_/_0.15)] text-[rgb(var(--accent-hover))] border border-[rgb(var(--accent)_/_0.25)]' : 'bg-zinc-800 text-secondary border border-custom'
+                            isToday ? 'bg-surface-hover text-accent border border-accent/30' : 'bg-background text-secondary border border-border'
                           }`}>
                             <Calendar className="w-5 h-5" />
                           </div>
@@ -1121,7 +1226,7 @@ export default function AdminPage() {
                   <span className="text-xs font-semibold text-secondary uppercase tracking-wider block mb-1">
                     Subject context
                   </span>
-                  <span className="px-3 py-1.5 rounded-xl bg-zinc-800 text-[rgb(var(--accent-hover))] font-semibold border border-custom inline-block">
+                  <span className="px-3 py-1.5 rounded-xl bg-surface-hover text-accent font-semibold border border-border inline-block">
                     {selectedIssue.subject}
                   </span>
                 </div>
@@ -1132,7 +1237,7 @@ export default function AdminPage() {
                 <span className="text-xs font-semibold text-secondary uppercase tracking-wider block">
                   Description details
                 </span>
-                <div className="p-4 rounded-2xl bg-zinc-950/40 border border-custom text-sm text-primary leading-relaxed break-words max-h-40 overflow-y-auto">
+                <div className="p-4 rounded-xl bg-background border border-border text-sm text-primary leading-relaxed break-words max-h-40 overflow-y-auto">
                   {selectedIssue.description}
                 </div>
               </div>
@@ -1145,7 +1250,7 @@ export default function AdminPage() {
                   </span>
                   <div
                     onClick={() => setLightboxImage(selectedIssue.screenshotUrl)}
-                    className="relative max-w-sm aspect-video rounded-2xl overflow-hidden border border-custom bg-zinc-950 cursor-zoom-in group hover:scale-102 transition-transform duration-300"
+                    className="relative max-w-sm aspect-video rounded-xl overflow-hidden border border-border bg-background cursor-zoom-in group"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={selectedIssue.screenshotUrl} alt="Attached screenshot" className="w-full h-full object-cover" />
@@ -1161,7 +1266,7 @@ export default function AdminPage() {
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-muted-custom">Status:</span>
                   <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                    selectedIssue.status === 'pending' ? 'bg-red-500/10 text-red-400 animate-pulse' : 'bg-emerald-500/10 text-emerald-400'
+                    selectedIssue.status === 'pending' ? 'bg-danger/10 text-danger border border-danger/30' : 'bg-success/10 text-success border border-success/30'
                   }`}>
                     {selectedIssue.status === 'pending' ? '⏳ Pending' : '✅ Resolved'}
                   </span>
@@ -1200,7 +1305,7 @@ export default function AdminPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="relative max-w-5xl max-h-[85vh] rounded-3xl overflow-hidden border border-custom bg-zinc-950 shadow-2xl"
+              className="relative max-w-5xl max-h-[85vh] rounded-study overflow-hidden border border-border bg-surface shadow-elevated"
             >
               {/* Close indicator */}
               <button

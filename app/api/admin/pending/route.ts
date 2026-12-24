@@ -5,7 +5,6 @@ import Resource from '@/models/Resource';
 import User from '@/models/User';
 import { transformResourceUrl } from '@/lib/resourceHelper';
 
-// Helper to authenticate admin
 async function getAdminSession(req: NextRequest) {
   const token = req.cookies.get(COOKIE_NAME)?.value || req.cookies.get('__session')?.value;
   if (!token) return null;
@@ -14,17 +13,12 @@ async function getAdminSession(req: NextRequest) {
   return session;
 }
 
-// GET — Fetch all pending study material submissions
 export async function GET(req: NextRequest) {
   const session = await getAdminSession(req);
-  if (!session) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
+  if (!session) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   await connectDB();
-  const pendingResources = await Resource.find({ status: 'pending' })
-    .sort({ createdAt: -1 })
-    .lean();
+  const pendingResources = await Resource.find({ status: 'pending' }).sort({ createdAt: -1 }).lean();
 
   const resourcesWithUser = await Promise.all(
     pendingResources.map(async (res) => {
@@ -41,15 +35,22 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ resources: resourcesWithUser });
 }
 
-// POST — Approve or Reject a pending submission
 export async function POST(req: NextRequest) {
   const session = await getAdminSession(req);
-  if (!session) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
-  }
+  if (!session) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   try {
-    const { resourceId, action, rejectionReason } = await req.json();
+    const {
+      resourceId,
+      action,
+      rejectionReason,
+      title,
+      unit,
+      examType,
+      examMonth,
+      examYear,
+      regulation,
+    } = await req.json();
 
     if (!resourceId || !action || !['approve', 'reject'].includes(action)) {
       return NextResponse.json({ error: 'Invalid parameters' }, { status: 400 });
@@ -58,8 +59,31 @@ export async function POST(req: NextRequest) {
     await connectDB();
     const status = action === 'approve' ? 'approved' : 'rejected';
     const updateFields: Record<string, any> = { status };
+
     if (action === 'reject') {
       updateFields.rejectionReason = rejectionReason || '';
+    } else {
+      updateFields.metadataVerified = true;
+      if (typeof title === 'string' && title.trim()) {
+        updateFields.title = title.trim().slice(0, 180);
+      }
+      if (unit !== undefined) {
+        const u = unit === '' || unit === null ? null : Number(unit);
+        updateFields.unit = u && u >= 1 && u <= 5 ? u : null;
+      }
+      if (typeof examType === 'string' && ['regular', 'supply', 'mid1', 'mid2', 'unknown'].includes(examType)) {
+        updateFields.examType = examType;
+      }
+      if (typeof examMonth === 'string') {
+        updateFields.examMonth = examMonth.trim().slice(0, 30);
+      }
+      if (examYear !== undefined) {
+        const y = examYear === '' || examYear === null ? null : Number(examYear);
+        updateFields.examYear = y && y >= 2015 && y <= 2035 ? y : null;
+      }
+      if (typeof regulation === 'string') {
+        updateFields.regulation = regulation.trim().toUpperCase().slice(0, 12);
+      }
     }
 
     const updated = await Resource.findByIdAndUpdate(resourceId, updateFields, { new: true });

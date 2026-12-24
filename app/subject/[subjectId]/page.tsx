@@ -1,19 +1,37 @@
 'use client';
 
-import { useEffect, useState, useCallback, Suspense } from 'react';
-import { useParams, useSearchParams } from 'next/navigation';
+import { useEffect, useState, useCallback, useMemo, useRef, Suspense } from 'react';
+import { useParams, useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   ChevronRight, FileText, HelpCircle, Clock, BookOpen,
-  Youtube, Library, ExternalLink, Eye, Loader2,
-  FileImage, FileType2, Download, AlertCircle, Play, X
+  Youtube, Library, ExternalLink, Download, Bookmark,
+  Link2, Pin, Bot, Upload, AlertCircle, Search, Play,
+  Check, HardDrive,
 } from 'lucide-react';
+import {
+  RESOURCE_CATEGORIES,
+  SUBJECT_TYPE_LABELS,
+  getCategoryByParam,
+  getSemesterMeta,
+  getSubjectById,
+  getAvailableSemesters,
+  type ResourceCategoryMeta,
+} from '@/lib/subjects';
+import {
+  formatFileSize,
+  isLargeFile,
+  parseResourceMeta,
+  getViewActionLabel,
+  groupByUnit,
+  sortPYQs,
+  type ExamType,
+  type ParsedResourceMeta,
+} from '@/lib/resourceMeta';
+import { StudyStatePanel } from '@/components/ui/StatusState';
+import { usePreferences, useStudyContext } from '@/components/providers/AppProviders';
+import { toast } from '@/components/ui/toaster';
 
-import { getBranchSubjects, ACTIVE_SEM } from '@/lib/subjects';
-
-
-// ─── Types ────────────────────────────────────────────────────────
 interface DriveFile {
   id: string;
   name: string;
@@ -22,759 +40,1125 @@ interface DriveFile {
   modifiedTime?: string;
 }
 
-// ─── Tab config ───────────────────────────────────────────────────
-const TABS = [
-  { id: 'Notes',          label: 'Notes',          icon: FileText    },
-  { id: 'Question Banks', label: 'Question Banks', icon: HelpCircle  },
-  { id: 'PYQs',           label: 'PYQs',           icon: Clock       },
-  { id: 'Syllabus',       label: 'Syllabus',       icon: BookOpen    },
-  { id: 'Textbooks',      label: 'Textbooks',      icon: Library     },
-  { id: 'YouTube',        label: 'YouTube',        icon: Youtube     },
-] as const;
-
-type TabId = typeof TABS[number]['id'];
-
-// Map tab label to database resource type
-const tabToTypeMap: Record<string, string> = {
-  'Notes': 'notes',
-  'Question Banks': 'qbank',
-  'PYQs': 'pyq',
-  'Syllabus': 'syllabus',
-  'YouTube': 'youtube',
-};
-
-// ─── Drive folder cache (branch→sem→subject→type = folderId) ──────
-const folderCache: Map<string, string | null> = new Map();
-
-async function findFolderId(
-  parentId: string,
-  name: string
-): Promise<string | null> {
-  const cacheKey = `${parentId}:${name}`;
-  if (folderCache.has(cacheKey)) return folderCache.get(cacheKey)!;
-
-  const res = await fetch(`/api/drive/list?folderId=${parentId}`);
-  const { files } = await res.json();
-  const match = (files as DriveFile[]).find(
-    (f) => f.name.toLowerCase().trim() === name.toLowerCase().trim()
-  );
-  const found = match?.id ?? null;
-  folderCache.set(cacheKey, found);
-  return found;
+interface DBResource {
+  _id: string;
+  title: string;
+  type: string;
+  branch: string;
+  semester: number;
+  subject: string;
+  url: string;
+  fileType: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  uploaderDisplayName?: string;
+  isOwner?: boolean;
+  unit?: number | null;
+  examType?: ExamType;
+  examMonth?: string;
+  examYear?: number | null;
+  regulation?: string;
+  createdAt?: string;
 }
 
-function getFileIcon(mimeType: string) {
-  if (mimeType.includes('pdf'))   return FileText;
-  if (mimeType.includes('image')) return FileImage;
-  if (mimeType.includes('word') || mimeType.includes('document')) return FileType2;
-  return FileText;
+interface DisplayResource {
+  key: string;
+  source: 'drive' | 'db';
+  meta: ParsedResourceMeta;
+  size?: string;
+  sizeBytes?: string;
+  uploadedAt?: string;
+  viewUrl: string;
+  downloadUrl?: string;
+  status?: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  uploaderDisplayName?: string;
 }
 
-function getFileIconForContributed(fileType: string) {
-  if (fileType === 'pdf') return FileText;
-  if (fileType === 'image') return FileImage;
-  if (fileType === 'docx') return FileType2;
-  if (fileType === 'youtube') return Youtube;
-  return FileText;
-}
+type FetchState = 'loading' | 'ok' | 'empty' | 'not_published' | 'error';
 
-function formatSize(bytes?: string) {
-  if (!bytes) return '';
-  const n = Number(bytes);
-  if (n > 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  if (n > 1024)        return `${(n / 1024).toFixed(0)} KB`;
-  return `${n} B`;
-}
-
-// ─── Skeleton ─────────────────────────────────────────────────────
-function SkeletonCard() {
+function SubjectPlaylistCard({ title, url }: { title: string; url: string }) {
   return (
-    <div className="card p-4 flex items-center gap-3">
-      <div className="skeleton w-10 h-10 rounded-xl flex-shrink-0" />
-      <div className="flex-1 space-y-2">
-        <div className="skeleton h-4 w-3/4 rounded" />
-        <div className="skeleton h-3 w-1/3 rounded" />
+    <div className="study-surface p-4 flex flex-col justify-between gap-4">
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 rounded-lg bg-danger/10 border border-danger/25 text-danger flex items-center justify-center flex-shrink-0">
+          <Youtube className="w-5 h-5" aria-hidden="true" />
+        </div>
+        <div className="min-w-0">
+          <h3 className="study-file-title line-clamp-2">{title}</h3>
+          <p className="study-meta mt-0.5">YouTube playlist</p>
+        </div>
       </div>
-      <div className="skeleton h-8 w-20 rounded-xl" />
+      <a href={url} target="_blank" rel="noopener noreferrer" className="study-action w-full">
+        <Play className="w-4 h-4" aria-hidden="true" />
+        <span>Watch playlist</span>
+        <ExternalLink className="w-4 h-4" aria-hidden="true" />
+      </a>
     </div>
   );
 }
 
-// ─── Playlist Card Component with oEmbed ──────────────────────────
-interface PlaylistCardProps {
-  title: string;
-  url: string;
-}
+const TAB_ICONS: Record<ResourceCategoryMeta['slug'], typeof FileText> = {
+  notes: FileText,
+  pyq: Clock,
+  qbank: HelpCircle,
+  syllabus: BookOpen,
+  textbook: Library,
+  youtube: Youtube,
+};
 
-function PlaylistCard({ title, url }: PlaylistCardProps) {
-  const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active) {
-          if (data && data.thumbnail_url) {
-            setThumbnailUrl(data.thumbnail_url);
-          }
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        console.error('[oEmbed fetch error]', err);
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [url]);
-
-  if (loading) {
-    return (
-      <div className="card p-4 flex flex-col gap-3 h-full animate-pulse bg-zinc-900/20 border border-zinc-800">
-        <div className="skeleton aspect-video w-full rounded-xl animate-pulse bg-zinc-800" style={{ minHeight: '120px' }} />
-        <div className="skeleton h-4 w-3/4 rounded mt-2 animate-pulse bg-zinc-800" />
-        <div className="skeleton h-8 w-full rounded-xl mt-2 animate-pulse bg-zinc-800" />
-      </div>
-    );
-  }
-
-  if (!thumbnailUrl) {
-    // Fallback card
-    return (
-      <motion.div
-        whileHover={{ y: -3, scale: 1.01 }}
-        className="card-hover p-6 flex flex-col items-center justify-between border border-custom bg-card-custom h-full text-center group"
-      >
-        <div className="flex flex-col items-center gap-4 flex-1 justify-center py-6">
-          <div className="w-16 h-16 rounded-full bg-red-500/10 flex items-center justify-center border border-red-500/25 group-hover:scale-110 transition-transform duration-300">
-            <Youtube className="w-8 h-8 text-red-500 fill-current" />
-          </div>
-          <div>
-            <h4 className="font-bold text-primary text-sm line-clamp-2 px-2 group-hover:text-indigo-400 transition-colors">
-              {title}
-            </h4>
-            <p className="text-[11px] text-muted-custom mt-1">Playlist Resource</p>
-          </div>
-        </div>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-4 w-full px-4 py-2 rounded-xl text-xs font-semibold gradient-accent text-white flex items-center justify-center gap-1.5 glow-accent"
-        >
-          <Play className="w-3 h-3 fill-current" /> Watch Playlist
-        </a>
-      </motion.div>
-    );
-  }
-
-  // Premium playlist card with thumbnail
-  return (
-    <motion.div
-      whileHover={{ y: -3, scale: 1.01 }}
-      className="card-hover overflow-hidden flex flex-col justify-between border border-custom bg-card-custom h-full group"
-    >
-      <div className="relative aspect-video w-full overflow-hidden bg-zinc-900">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={thumbnailUrl}
-          alt={title}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/80 via-transparent to-transparent" />
-        <div className="absolute bottom-3 right-3 px-2 py-0.5 rounded bg-black/60 backdrop-blur-sm text-[10px] font-bold text-white uppercase tracking-wider flex items-center gap-1">
-          <Youtube className="w-3 h-3 text-red-500 fill-current" /> Playlist
-        </div>
-      </div>
-      <div className="p-5 flex-1 flex flex-col justify-between">
-        <h4 className="font-bold text-primary text-sm line-clamp-2 mb-4 group-hover:text-indigo-400 transition-colors leading-snug">
-          {title}
-        </h4>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="w-full px-4 py-2 rounded-xl text-xs font-semibold gradient-accent text-white flex items-center justify-center gap-1.5 glow-accent"
-        >
-          <Play className="w-3 h-3 fill-current" /> Watch Playlist
-        </a>
-      </div>
-    </motion.div>
-  );
-}
-
-// ─── Page Content ──────────────────────────────────────────────────
 function SubjectPageContent() {
   const { subjectId } = useParams<{ subjectId: string }>();
-  const searchParams  = useSearchParams();
-  const branch   = searchParams.get('branch')   ?? 'CSE-AIML';
-  const semester = searchParams.get('semester')  ?? '4';
-  const label    = searchParams.get('label')     ?? decodeURIComponent(subjectId);
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const { preferences, togglePin, isPinned, toggleSaved, isSaved, recordRecent } = usePreferences();
+  const { setStudyContext, openReportModal } = useStudyContext();
 
-  const semesterNum = Number(semester) || ACTIVE_SEM;
-  const branchConfig = getBranchSubjects(branch, semesterNum);
-  const subjectConfig = branchConfig
-    ? [...(branchConfig.theory || []), ...(branchConfig.lab || [])].find(
-        (s) => s.id === decodeURIComponent(subjectId)
-      )
-    : null;
+  const decodedSubjectId = decodeURIComponent(subjectId);
+  const branch = searchParams.get('branch') || preferences.academicBranch || 'CSE-AIML';
+  const semParam = Number(searchParams.get('semester'));
+  const semester = Number.isFinite(semParam) && semParam >= 1 && semParam <= 8
+    ? semParam
+    : preferences.academicSemester;
 
-  const [activeTab, setActiveTab] = useState<TabId>('Notes');
-  const [files,     setFiles]     = useState<DriveFile[]>([]);
-  const [loading,   setLoading]   = useState(false);
-  const [error,     setError]     = useState('');
-  const [ytLink,    setYtLink]    = useState('');
+  const subjectInfo = getSubjectById(branch, semester, decodedSubjectId);
+  const label = searchParams.get('label') || subjectInfo?.subject.label || decodedSubjectId;
+  const semMeta = getSemesterMeta(semester);
+  const subjectType = subjectInfo?.type ?? (decodedSubjectId.toLowerCase().endsWith('-lab') ? 'lab' : 'theory');
 
-  // Contributed resources
-  const [contributedResources, setContributedResources] = useState<any[]>([]);
-  const [currentUser, setCurrentUser] = useState<{ rollNumber: string } | null>(null);
-  const [approvalNotification, setApprovalNotification] = useState<string | null>(null);
+  // URL-synced category & filters (shareable + Back/Forward safe!)
+  const activeCategory = getCategoryByParam(searchParams.get('tab'));
+  const urlExamType = (searchParams.get('examType') || 'all') as 'all' | ExamType;
+  const urlUnit = searchParams.get('unit') || 'all';
+  const urlYear = searchParams.get('year') || 'all';
+  const urlMonth = searchParams.get('month') || 'all';
+  const urlReg = searchParams.get('regulation') || 'all';
+  const urlQuery = searchParams.get('q') || '';
+  const urlSort = searchParams.get('sort') || 'smart';
 
-  // Fetch current user details on mount
+  const [files, setFiles] = useState<DriveFile[]>([]);
+  const [dbResources, setDbResources] = useState<DBResource[]>([]);
+  const [ytLink, setYtLink] = useState('');
+  const [fetchState, setFetchState] = useState<FetchState>('loading');
+  const [fetchError, setFetchError] = useState('');
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number | null>>({});
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Sync URL filter helper
+  const updateParams = useCallback(
+    (patch: Record<string, string | null>) => {
+      const next = new URLSearchParams(searchParams.toString());
+      next.set('branch', branch);
+      next.set('semester', String(semester));
+      for (const [k, v] of Object.entries(patch)) {
+        if (!v || v === 'all' || (k === 'sort' && v === 'smart')) next.delete(k);
+        else next.set(k, v);
+      }
+      router.replace(`/subject/${encodeURIComponent(decodedSubjectId)}?${next.toString()}`, {
+        scroll: false,
+      });
+    },
+    [branch, semester, decodedSubjectId, searchParams, router]
+  );
+
+  // Register context for Report Issue, Contribute & JARVIS
   useEffect(() => {
-    fetch('/api/auth/me')
+    setStudyContext({
+      branch,
+      semester,
+      subjectId: decodedSubjectId,
+      subjectLabel: label,
+      tab: activeCategory.tab,
+      pageUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+    });
+  }, [branch, semester, decodedSubjectId, label, activeCategory.tab, setStudyContext]);
+
+  // Fetch verified category counts (never fakes 0 on failure)
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetch(
+      `/api/subjects/counts?branch=${encodeURIComponent(branch)}&semester=${semester}&subject=${encodeURIComponent(decodedSubjectId)}`,
+      { signal: ctrl.signal }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setCurrentUser(data);
+        if (data?.counts && !ctrl.signal.aborted) {
+          setCategoryCounts(data.counts);
+        }
       })
-      .catch((err) => console.error('[Subject Auth Fetch]', err));
-  }, []);
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [branch, semester, decodedSubjectId]);
 
-  // ── ONE request → server traverses entire Drive tree ──────────────
+  // Resilient tab file fetch with AbortController + sequence guard (no stale flashes!)
   const loadFiles = useCallback(async () => {
-    setLoading(true);
-    setError('');
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const seq = ++reqSeqRef.current;
+
+    setFetchState('loading');
+    setFetchError('');
     setFiles([]);
+    setDbResources([]);
     setYtLink('');
-    setContributedResources([]);
 
     try {
-      // 1. Fetch Google Drive files
-      const params = new URLSearchParams({
+      const driveParams = new URLSearchParams({
         branch,
-        semester,
-        subject: decodeURIComponent(subjectId),
-        tab:     activeTab,
+        semester: String(semester),
+        subject: decodedSubjectId,
+        label,
+        tab: activeCategory.tab,
       });
-      const res  = await fetch(`/api/drive/files?${params}`);
-      const data = await res.json();
 
-      if (res.ok) {
-        if (data.ytLink) {
-          setYtLink(data.ytLink);
+      const dbParams = new URLSearchParams({
+        branch,
+        semester: String(semester),
+        subject: decodedSubjectId,
+        type: activeCategory.dbType,
+      });
+
+      const [driveResult, dbResult] = await Promise.allSettled([
+        fetch(`/api/drive/files?${driveParams}`, { signal: ctrl.signal }).then(async (r) => ({
+          ok: r.ok,
+          status: r.status,
+          data: await r.json(),
+        })),
+        fetch(`/api/resources?${dbParams}`, { signal: ctrl.signal }).then(async (r) => ({
+          ok: r.ok,
+          data: await r.json(),
+        })),
+      ]);
+
+      if (seq !== reqSeqRef.current || ctrl.signal.aborted) return;
+
+      let loadedDrive: DriveFile[] = [];
+      let loadedYt = '';
+      let driveStatus: 'ok' | 'empty' | 'not_published' | 'error' = 'empty';
+      let errorMsg = '';
+
+      if (driveResult.status === 'fulfilled') {
+        const d = driveResult.value;
+        if (d.ok) {
+          if (d.data?.state === 'not_published') {
+            driveStatus = 'not_published';
+          } else if (d.data?.ytLink) {
+            loadedYt = d.data.ytLink;
+            driveStatus = 'ok';
+          } else if (Array.isArray(d.data?.files) && d.data.files.length > 0) {
+            loadedDrive = d.data.files;
+            driveStatus = 'ok';
+          } else {
+            driveStatus = 'empty';
+          }
         } else {
-          setFiles(data.files ?? []);
+          driveStatus = 'error';
+          errorMsg = d.data?.error || "Couldn't load files right now. Check your connection and try again.";
         }
+      } else if (driveResult.reason?.name !== 'AbortError') {
+        driveStatus = 'error';
+        errorMsg = "Couldn't reach the portal. Check your connection and retry.";
+      }
+
+      let loadedDB: DBResource[] = [];
+      if (dbResult.status === 'fulfilled' && dbResult.value.ok) {
+        loadedDB = Array.isArray(dbResult.value.data?.resources)
+          ? dbResult.value.data.resources
+          : [];
+      }
+
+      setFiles(loadedDrive);
+      setYtLink(loadedYt);
+      setDbResources(loadedDB);
+
+      const hasCuratedYt =
+        activeCategory.slug === 'youtube' && Boolean(subjectInfo?.subject.youtube?.length);
+
+      if (loadedDrive.length > 0 || loadedDB.length > 0 || loadedYt || hasCuratedYt) {
+        setFetchState('ok');
+        if (driveStatus === 'error') setFetchError(errorMsg);
+      } else if (driveStatus === 'error') {
+        setFetchState('error');
+        setFetchError(errorMsg);
+      } else if (driveStatus === 'not_published') {
+        setFetchState('not_published');
       } else {
-        // We log Drive errors but don't hard block, as database files can still be loaded
-        console.warn('Drive fetching warning:', data.error);
-        setError(data.error ?? 'Drive resources not fully loaded');
+        setFetchState('empty');
       }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+      setFetchState('error');
+      setFetchError("Couldn't load files right now. Check your connection and try again.");
+    }
+  }, [activeCategory.tab, activeCategory.dbType, activeCategory.slug, branch, semester, decodedSubjectId, label, subjectInfo]);
 
-      // 2. Fetch database contributed resources
-      const type = tabToTypeMap[activeTab];
-      if (type) {
-        const dbRes = await fetch(
-          `/api/resources?branch=${branch}&semester=${semester}&subject=${encodeURIComponent(
-            decodeURIComponent(subjectId)
-          )}&type=${type}`
-        );
-        if (dbRes.ok) {
-          const dbData = await dbRes.json();
-          setContributedResources(dbData.resources ?? []);
+  useEffect(() => {
+    loadFiles();
+    return () => abortRef.current?.abort();
+  }, [loadFiles]);
+
+  // Normalize all files through resourceMeta
+  const allItems = useMemo<DisplayResource[]>(() => {
+    const driveItems: DisplayResource[] = files.map((f) => {
+      const meta = parseResourceMeta(f.name, { mimeType: f.mimeType, tab: activeCategory.tab });
+      return {
+        key: `drive:${f.id}`,
+        source: 'drive',
+        meta,
+        size: formatFileSize(f.size),
+        sizeBytes: f.size,
+        uploadedAt: f.modifiedTime,
+        viewUrl: `/api/proxy/file/preview?id=${encodeURIComponent(f.id)}`,
+        downloadUrl: `/api/proxy/file?id=${encodeURIComponent(f.id)}`,
+      };
+    });
+
+    const contributedItems: DisplayResource[] = dbResources.map((r) => {
+      const meta = parseResourceMeta(r.title, {
+        mimeType: r.fileType,
+        tab: activeCategory.tab,
+        override: {
+          title: r.title,
+          unit: r.unit,
+          examType: r.examType,
+          examMonth: r.examMonth,
+          examYear: r.examYear,
+          regulation: r.regulation,
+        },
+      });
+      return {
+        key: `db:${r._id}`,
+        source: 'db',
+        meta,
+        uploadedAt: r.createdAt,
+        viewUrl: r.url,
+        downloadUrl: r.fileType !== 'youtube' ? r.url : undefined,
+        status: r.status,
+        rejectionReason: r.rejectionReason,
+        uploaderDisplayName: r.uploaderDisplayName || 'Student contributor',
+      };
+    });
+
+    return [...driveItems, ...contributedItems];
+  }, [files, dbResources, activeCategory.tab]);
+
+  // Dynamic filter options derived strictly from actual data (no invented dates/regulations!)
+  const pyqFilterOptions = useMemo(() => {
+    const years = Array.from(
+      new Set(allItems.map((i) => i.meta.examYear).filter((y): y is number => y !== null))
+    ).sort((a, b) => b - a);
+    const months = Array.from(
+      new Set(allItems.map((i) => i.meta.examSession).filter((s): s is string => Boolean(s)))
+    );
+    const regs = Array.from(
+      new Set(allItems.map((i) => i.meta.regulation).filter((r): r is string => Boolean(r)))
+    ).sort();
+    return { years, months, regs };
+  }, [allItems]);
+
+  // Verified unit counts (Notes / Q-Banks)
+  const unitCounts = useMemo(() => {
+    const counts: Record<string, number> = { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, additional: 0 };
+    for (const item of allItems) {
+      if (item.meta.unit && item.meta.unit >= 1 && item.meta.unit <= 5) {
+        counts[String(item.meta.unit)]++;
+      } else {
+        counts.additional++;
+      }
+    }
+    return counts;
+  }, [allItems]);
+
+  // Apply search, unit, examType, year, month, regulation, and sort
+  const filteredItems = useMemo(() => {
+    const q = urlQuery.trim().toLowerCase();
+    let list = allItems.filter((item) => {
+      if (activeCategory.slug === 'pyq') {
+        if (urlExamType !== 'all' && item.meta.examType !== urlExamType) return false;
+        if (urlYear !== 'all' && String(item.meta.examYear ?? '') !== urlYear) return false;
+        if (urlMonth !== 'all' && !(item.meta.examSession ?? '').toLowerCase().includes(urlMonth.toLowerCase())) return false;
+        if (urlReg !== 'all' && (item.meta.regulation ?? '').toUpperCase() !== urlReg.toUpperCase()) return false;
+      }
+      if (activeCategory.slug === 'notes' && urlUnit !== 'all') {
+        if (urlUnit === 'additional') {
+          if (item.meta.unit !== null && item.meta.unit >= 1 && item.meta.unit <= 5) return false;
+        } else if (String(item.meta.unit ?? '') !== urlUnit) {
+          return false;
         }
       }
-    } catch (err: any) {
-      console.error(err);
-      setError('Network error — check your connection');
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTab, branch, semester, subjectId]);
-
-  useEffect(() => { loadFiles(); }, [loadFiles]);
-
-  // Handle Dynamic approval notification banners
-  useEffect(() => {
-    if (!currentUser || contributedResources.length === 0) return;
-
-    // Find all approved contributions by the current user
-    const userApproved = contributedResources.filter(
-      (r) => r.uploadedBy === currentUser.rollNumber && r.status === 'approved'
-    );
-
-    if (userApproved.length > 0) {
-      const seenApproved = JSON.parse(localStorage.getItem('seen_approved_resources') || '[]');
-      const unseen = userApproved.filter((r) => !seenApproved.includes(r._id));
-
-      if (unseen.length > 0) {
-        // Show notification banner for first unseen item
-        setApprovalNotification(`🎉 Your contribution "${unseen[0].title}" has been approved by the admin!`);
-        
-        // Save resource IDs as seen
-        const nextSeen = [...seenApproved, ...unseen.map((r) => r._id)];
-        localStorage.setItem('seen_approved_resources', JSON.stringify(nextSeen));
+      if (q) {
+        const hay = `${item.meta.displayTitle} ${item.meta.rawName} ${item.meta.qualifier} ${item.meta.topic ?? ''} ${item.meta.examSession ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    }
-  }, [currentUser, contributedResources]);
+      return true;
+    });
 
-  const previewUrl = (fileId: string) => `/api/proxy/file/preview?id=${fileId}`;
-  const downloadUrl = (fileId: string) => `/api/proxy/file?id=${fileId}`;
+    if (urlSort === 'title') {
+      list = [...list].sort((a, b) => a.meta.displayTitle.localeCompare(b.meta.displayTitle, undefined, { numeric: true }));
+    } else if (urlSort === 'size') {
+      list = [...list].sort((a, b) => Number(b.sizeBytes || 0) - Number(a.sizeBytes || 0));
+    } else if (activeCategory.slug === 'pyq') {
+      list = sortPYQs(list);
+    }
+
+    return list;
+  }, [allItems, activeCategory.slug, urlExamType, urlYear, urlMonth, urlReg, urlUnit, urlQuery, urlSort]);
+
+  const unitGroups = useMemo(
+    () => (activeCategory.slug === 'notes' && urlSort === 'smart' ? groupByUnit(filteredItems) : null),
+    [activeCategory.slug, urlSort, filteredItems]
+  );
+
+  const pinned = isPinned(decodedSubjectId, branch, semester);
+
+  const handleCopyPageLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      toast({ variant: 'success', title: 'Link copied', description: 'Anyone signed in opens this exact tab and filter.' });
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      toast({ variant: 'error', title: 'Could not copy link' });
+    }
+  };
+
+  const handleOpenResource = (item: DisplayResource) => {
+    recordRecent({
+      key: item.key,
+      title: item.meta.displayTitle,
+      subjectId: decodedSubjectId,
+      subjectLabel: label,
+      branch,
+      semester,
+      tab: activeCategory.slug,
+      fileType: item.meta.fileFormat,
+      size: item.size,
+      viewUrl: item.viewUrl,
+      downloadUrl: item.downloadUrl,
+      source: item.source,
+    });
+  };
+
+  const contributeHref = `/contribute?branch=${encodeURIComponent(branch)}&semester=${semester}&subject=${encodeURIComponent(decodedSubjectId)}&type=${encodeURIComponent(activeCategory.dbType)}`;
+  const jarvisHref = `/ai?branch=${encodeURIComponent(branch)}&semester=${semester}&subject=${encodeURIComponent(decodedSubjectId)}`;
+  const availableSems = getAvailableSemesters(branch);
+
+  const onTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    const len = RESOURCE_CATEGORIES.length;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % len;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + len) % len;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = len - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const target = RESOURCE_CATEGORIES[nextIdx];
+      updateParams({ tab: target.slug, unit: null, examType: null, year: null, month: null, regulation: null });
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
+  const renderResourceRow = (item: DisplayResource) => {
+    const saved = isSaved(item.key);
+    const large = isLargeFile(item.sizeBytes);
+    const viewLabel = getViewActionLabel(item.meta.fileFormat);
+
+    // Line 1 & 2 split cleanly for mobile (M2: July 2024 on line 1, Supplementary · PDF · 100 KB on line 2)
+    const metaParts: string[] = [];
+    if (item.meta.qualifier) metaParts.push(item.meta.qualifier);
+    metaParts.push(item.meta.fileFormat);
+    if (item.size) metaParts.push(item.size);
+    if (item.meta.regulation) metaParts.push(item.meta.regulation);
+    if (item.source === 'db' && item.uploaderDisplayName) {
+      metaParts.push(`By ${item.uploaderDisplayName}`);
+    }
+    if (item.uploadedAt) {
+      metaParts.push(`Uploaded ${new Date(item.uploadedAt).toLocaleDateString('en-IN')}`);
+    }
+
+    return (
+      <article
+        key={item.key}
+        className="study-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5"
+      >
+        {/* Title & Metadata (always full width on mobile!) */}
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <div className="w-10 h-10 rounded-lg bg-surface-hover border border-border text-accent flex items-center justify-center flex-shrink-0 mt-0.5 text-[11px] font-mono font-semibold">
+            {item.meta.fileFormat === 'Image' ? 'IMG' : item.meta.fileFormat.slice(0, 4).toUpperCase()}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h3 className="study-file-title line-clamp-2">
+              {item.meta.primaryTitle}
+              {item.meta.qualifier && item.meta.qualifier !== 'Needs metadata review' && (
+                <span className="hidden sm:inline text-secondary font-medium">
+                  {' '}· {item.meta.qualifier}
+                </span>
+              )}
+            </h3>
+
+            <div className="study-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+              {item.meta.examType === 'supply' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-warning/10 border border-warning/30 text-warning font-medium text-[12px]">
+                  Supplementary
+                </span>
+              )}
+              {item.meta.examType === 'regular' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-success/10 border border-success/25 text-success font-medium text-[12px]">
+                  Regular
+                </span>
+              )}
+              {item.meta.needsReview && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface-hover border border-border text-secondary font-medium text-[12px]">
+                  Needs label review
+                </span>
+              )}
+              {item.status === 'pending' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-warning/10 border border-warning/30 text-warning font-medium text-[12px]">
+                  Pending review
+                </span>
+              )}
+              {item.status === 'rejected' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-danger/10 border border-danger/30 text-danger font-medium text-[12px]">
+                  Rejected
+                </span>
+              )}
+              <span>{metaParts.filter((p) => p !== 'Supplementary' && p !== 'Regular').join(' · ')}</span>
+            </div>
+
+            {large && (
+              <p className="study-meta mt-1 inline-flex items-center gap-1 text-warning font-medium">
+                <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
+                Large file ({item.size}) — Wi-Fi recommended
+              </p>
+            )}
+            {item.status === 'rejected' && item.rejectionReason && (
+              <p className="study-meta mt-1 text-danger font-medium">
+                Note: {item.rejectionReason}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Always-Visible 44px Controls (stacked underneath on mobile, side-by-side on desktop) */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-shrink-0">
+          <a
+            href={item.viewUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => handleOpenResource(item)}
+            className="study-action flex-1 sm:flex-none whitespace-nowrap"
+          >
+            <span>{viewLabel}</span>
+            <ExternalLink className="w-4 h-4" aria-hidden="true" />
+          </a>
+
+          {item.downloadUrl && (
+            <a
+              href={item.downloadUrl}
+              download={item.meta.rawName}
+              onClick={() => handleOpenResource(item)}
+              className="study-action-secondary flex-1 sm:flex-none whitespace-nowrap"
+              aria-label={`Download ${item.meta.displayTitle}`}
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Download</span>
+            </a>
+          )}
+
+          <button
+            type="button"
+            onClick={async () => {
+              const nowSaved = await toggleSaved({
+                key: item.key,
+                title: item.meta.displayTitle,
+                subjectId: decodedSubjectId,
+                subjectLabel: label,
+                branch,
+                semester,
+                tab: activeCategory.slug,
+                fileType: item.meta.fileFormat,
+                size: item.size,
+                viewUrl: item.viewUrl,
+                downloadUrl: item.downloadUrl,
+                source: item.source,
+              });
+              toast({
+                variant: 'success',
+                title: nowSaved ? 'Saved for later' : 'Removed from saved',
+              });
+            }}
+            aria-pressed={saved}
+            aria-label={saved ? `Remove ${item.meta.displayTitle} from saved` : `Save ${item.meta.displayTitle}`}
+            title={saved ? 'Saved' : 'Save bookmark'}
+            className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study border transition-colors cursor-pointer ${
+              saved
+                ? 'bg-accent/10 border-accent text-accent'
+                : 'bg-surface border-control-border/55 text-secondary hover:text-accent hover:border-accent'
+            }`}
+          >
+            <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} aria-hidden="true" />
+          </button>
+        </div>
+      </article>
+    );
+  };
 
   return (
-    <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-10">
+    <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
       {/* Breadcrumb */}
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-        className="flex items-center gap-2 text-xs text-muted-custom mb-6 flex-wrap"
-      >
-        <Link href="/dashboard" className="hover:text-primary transition-colors">Dashboard</Link>
-        <ChevronRight className="w-3 h-3" />
-        <Link href={`/branch/${branch}`} className="hover:text-primary transition-colors">{branch}</Link>
-        <ChevronRight className="w-3 h-3" />
-        <Link href={`/branch/${branch}/semester/${semester}`} className="hover:text-primary transition-colors">
-          Sem {semester}
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 study-meta flex-wrap">
+        <Link href="/dashboard" className="hover:text-accent">Dashboard</Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <Link href={`/branch/${encodeURIComponent(branch)}`} className="hover:text-accent">
+          {branch}
         </Link>
-        <ChevronRight className="w-3 h-3" />
-        <span className="text-primary font-medium">{label}</span>
-      </motion.div>
-
-      {/* Dynamic Approval Notification Banner */}
-      {approvalNotification && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="flex items-center justify-between p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm mb-6"
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <Link
+          href={`/branch/${encodeURIComponent(branch)}/semester/${semester}`}
+          className="hover:text-accent"
         >
-          <div className="flex items-center gap-2">
-            <span role="img" aria-label="celebrate">🎉</span>
-            <span>{approvalNotification}</span>
-          </div>
+          {semMeta.shortLabel}
+        </Link>
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        <span className="text-primary font-medium truncate">{label}</span>
+      </nav>
+
+      {/* Subject Header & Contextual Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="study-title break-words">{label}</h1>
+          <p className="study-meta text-sm mt-1">
+            {branch} · {semMeta.fullLabel} · {SUBJECT_TYPE_LABELS[subjectType]}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
           <button
-            onClick={() => setApprovalNotification(null)}
-            className="p-1 rounded hover:bg-emerald-500/20 text-emerald-400 transition-colors"
+            type="button"
+            onClick={async () => {
+              const nowPinned = await togglePin({
+                id: decodedSubjectId,
+                label,
+                short: subjectInfo?.subject.short || decodedSubjectId,
+                branch,
+                semester,
+              });
+              toast({
+                variant: 'success',
+                title: nowPinned ? 'Pinned to Also studying' : 'Removed from Also studying',
+              });
+            }}
+            aria-pressed={pinned}
+            className={`study-action-secondary ${pinned ? 'border-accent text-accent bg-surface-hover' : ''}`}
           >
-            <X className="w-4 h-4" />
+            <Pin className={`w-4 h-4 ${pinned ? 'fill-current' : ''}`} aria-hidden="true" />
+            <span>{pinned ? 'Pinned' : 'Pin subject'}</span>
           </button>
-        </motion.div>
-      )}
 
-      {/* Header */}
-      <motion.div initial={{ opacity: 0, y: -12 }} animate={{ opacity: 1, y: 0 }} className="mb-6 sm:mb-8">
-        <h1 className="text-page-h1 break-words">{label}</h1>
-        <p className="text-secondary text-sm mt-1">{branch} · Semester {semester}</p>
-      </motion.div>
+          <button type="button" onClick={handleCopyPageLink} className="study-action-secondary">
+            {copiedLink ? <Check className="w-4 h-4 text-success" aria-hidden="true" /> : <Link2 className="w-4 h-4" aria-hidden="true" />}
+            <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
+          </button>
 
-      {/* ── Tab bar ── */}
-      <div className="flex items-center gap-1 border-b border-custom mb-6 sm:mb-8 overflow-x-auto w-full max-w-full relative">
-        {TABS.map((tab) => {
-          const isActive = activeTab === tab.id;
+          <Link href={jarvisHref} className="study-action-secondary">
+            <Bot className="w-4 h-4 text-accent" aria-hidden="true" />
+            <span>Ask JARVIS</span>
+          </Link>
+
+          <Link href={contributeHref} className="study-action-secondary">
+            <Upload className="w-4 h-4" aria-hidden="true" />
+            <span>Contribute</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* Category Switcher: Labeled <select> on mobile (reveals all 6!), ARIA tablist on desktop */}
+      <div className="sm:hidden">
+        <label htmlFor="mobile-category-select" className="block study-meta font-medium mb-1.5">
+          Material category
+        </label>
+        <select
+          id="mobile-category-select"
+          value={activeCategory.slug}
+          onChange={(e) =>
+            updateParams({
+              tab: e.target.value,
+              unit: null,
+              examType: null,
+              year: null,
+              month: null,
+              regulation: null,
+            })
+          }
+          className="study-select w-full text-base"
+        >
+          {RESOURCE_CATEGORIES.map((cat) => {
+            const count = categoryCounts[cat.slug];
+            return (
+              <option key={cat.slug} value={cat.slug}>
+                {cat.label}{typeof count === 'number' ? ` (${count})` : ''}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="Resource categories"
+        className="hidden sm:flex items-center gap-1 border-b border-border overflow-x-auto"
+      >
+        {RESOURCE_CATEGORIES.map((cat, idx) => {
+          const Icon = TAB_ICONS[cat.slug];
+          const isActive = activeCategory.slug === cat.slug;
+          const count = categoryCounts[cat.slug];
           return (
             <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`
-                relative flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-medium whitespace-nowrap flex-shrink-0
-                -mb-px transition-all duration-150 outline-none
-                ${isActive ? 'text-[rgb(var(--accent-hover))] font-semibold' : 'text-muted-custom hover:text-primary'}
-              `}
+              key={cat.slug}
+              ref={(el) => { tabRefs.current[idx] = el; }}
+              role="tab"
+              type="button"
+              id={`tab-${cat.slug}`}
+              aria-selected={isActive}
+              aria-controls={`panel-${cat.slug}`}
+              tabIndex={isActive ? 0 : -1}
+              onKeyDown={(e) => onTabKeyDown(e, idx)}
+              onClick={() =>
+                updateParams({
+                  tab: cat.slug,
+                  unit: null,
+                  examType: null,
+                  year: null,
+                  month: null,
+                  regulation: null,
+                })
+              }
+              className={`min-h-[44px] px-3.5 py-2 flex items-center gap-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors cursor-pointer ${
+                isActive
+                  ? 'border-accent text-accent font-semibold bg-surface-hover/40'
+                  : 'border-transparent text-secondary hover:text-primary hover:bg-surface-hover/40'
+              }`}
             >
-              <tab.icon className="w-4 h-4 z-10" />
-              <span className="z-10">{tab.label}</span>
-              {isActive && (
-                <motion.div
-                  layoutId="activeTab"
-                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-[rgb(var(--accent))]"
-                  transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-                />
+              <Icon className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              <span>{cat.shortLabel}</span>
+              {typeof count === 'number' && (
+                <span className="px-1.5 py-0.5 rounded-full bg-background border border-border text-[12px] tabular-nums text-secondary">
+                  {count}
+                </span>
               )}
             </button>
           );
         })}
       </div>
 
-      {/* ── Content ── */}
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={activeTab}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.2 }}
-        >
-          {/* Error */}
-          {error && !loading && files.length === 0 && contributedResources.length === 0 && (
-            <div className="flex items-center gap-2 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-sm mb-4">
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
-              {error} — Make sure the Drive folder structure is set up correctly.
-            </div>
-          )}
-
-          {/* Loading skeletons */}
-          {loading && (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, i) => <SkeletonCard key={i} />)}
-            </div>
-          )}
-
-          {/* ── YouTube Tab ── */}
-          {!loading && activeTab === 'YouTube' && (
-            <div className="space-y-6">
-              {/* Curated Playlists from config */}
-              {subjectConfig?.youtube && subjectConfig.youtube.length > 0 && (
-                <div className="space-y-4">
-                  <h3 className="text-base font-bold text-primary flex items-center gap-2">
-                    <Youtube className="w-5 h-5 text-red-400" />
-                    Curated Playlists
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {subjectConfig.youtube.map((pl, i) => (
-                      <PlaylistCard key={i} title={pl.title} url={pl.url} />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Drive YouTube Playlist (if it exists) */}
-              {ytLink ? (
-                <div className="card p-5">
-                  <div className="flex items-center gap-2 mb-4">
-                    <Youtube className="w-5 h-5 text-red-400" />
-                    <span className="font-semibold text-primary">
-                      {subjectConfig?.youtube && subjectConfig.youtube.length > 0
-                        ? "Additional Reference Playlist"
-                        : "YouTube Playlist"
-                      }
-                    </span>
-                  </div>
-                  {/* Embed the playlist */}
-                  <div className="aspect-video rounded-xl overflow-hidden bg-zinc-900">
-                    <iframe
-                      src={ytLink
-                        .replace('playlist?list=', 'embed/videoseries?list=')
-                        .replace('watch?v=', 'embed/')
-                        .replace('youtu.be/', 'youtube.com/embed/')}
-                      className="w-full h-full"
-                      allowFullScreen
-                      title={`${label} YouTube Playlist`}
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    />
-                  </div>
-                  <a
-                    href={ytLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-3 inline-flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 transition-colors"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    Open in YouTube
-                  </a>
-                </div>
-              ) : null}
-
-              {/* Empty placeholder */}
-              {!ytLink && (!subjectConfig?.youtube || subjectConfig.youtube.length === 0) && (!error && contributedResources.length === 0) ? (
-                <motion.div 
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.3 }}
-                  className="p-12 text-center rounded-3xl border border-custom glass-strong bg-card-custom/20 max-w-lg mx-auto relative overflow-hidden"
-                >
-                  <div className="w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/25 flex items-center justify-center mx-auto mb-5 shadow-lg shadow-red-500/5 animate-float">
-                    <Youtube className="w-8 h-8 text-red-500" />
-                  </div>
-                  <h3 className="text-base font-bold text-primary mb-1">No Curated Playlists Found</h3>
-                  <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto mb-4">
-                    There are no reference playlists synced from Drive for this subject. Try adding a Youtube link to contribute!
-                  </p>
-                  <Link href="/contribute" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/15 transition-all">
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Contribute Video Link</span>
-                  </Link>
-                </motion.div>
-              ) : null}
-
-              {/* Student Contributed YouTube Videos */}
-              {contributedResources.length > 0 && (
-                <div className="space-y-4 pt-4">
-                  <h3 className="text-base font-bold text-primary flex items-center gap-2">
-                    <Youtube className="w-5 h-5 text-rose-400" />
-                    Student Contributed Resources
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {contributedResources.map((res) => {
-                      const isPending = res.status === 'pending';
-                      const isRejected = res.status === 'rejected';
-
-                      return (
-                        <div
-                          key={res._id}
-                          className="card p-5 flex flex-col justify-between border border-custom bg-card-custom hover:border-[rgb(var(--border-hover-opacity))] transition-all duration-200"
-                        >
-                          <div>
-                            <div className="flex items-center justify-between mb-2.5">
-                              <span className="text-xs text-muted-custom">
-                                Submitted by {res.uploadedBy}
-                              </span>
-                              {isPending && (
-                                <span className="px-2 py-0.5 rounded bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-[10px] font-bold">
-                                  Pending Approval
-                                </span>
-                              )}
-                              {isRejected && (
-                                <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-400 text-[10px] font-bold">
-                                  Rejected
-                                </span>
-                              )}
-                              {!isPending && !isRejected && (
-                                <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 text-[10px] font-bold">
-                                  Approved
-                                </span>
-                              )}
-                            </div>
-                            <h4 className="font-bold text-primary text-sm line-clamp-2 mb-2">{res.title}</h4>
-                            {isRejected && res.rejectionReason && (
-                              <p className="text-xs text-rose-400 mt-1 font-medium">Rejection Reason: {res.rejectionReason}</p>
-                            )}
-                          </div>
-                          <a
-                            href={res.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mt-4 w-full px-3 py-2 rounded-xl text-xs font-semibold gradient-accent text-white flex items-center justify-center gap-1.5 glow-accent"
-                          >
-                            <Play className="w-3 h-3 fill-current" /> Watch / Access Link
-                          </a>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ── File list (all other tabs) ── */}
-          {!loading && activeTab !== 'YouTube' && (
-            (files.length === 0 && contributedResources.length === 0) ? (
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.3 }}
-                className="py-16 px-6 text-center rounded-3xl border border-custom glass-strong bg-card-custom/20 max-w-lg mx-auto"
-              >
-                <div className="w-16 h-16 rounded-2xl bg-[rgb(var(--accent)_/_0.1)] border border-[rgb(var(--accent)_/_0.2)] flex items-center justify-center mx-auto mb-5 shadow-lg shadow-indigo-500/5 animate-float">
-                  <FileText className="w-8 h-8 text-[rgb(var(--accent-hover))]" />
-                </div>
-                <h3 className="text-base font-bold text-primary mb-1">No {activeTab} Found</h3>
-                <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto mb-5">
-                  Reference resources for this topic haven&apos;t been synced yet. Be the first to upload one for your class!
-                </p>
-                <Link
-                  href="/contribute"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[rgb(var(--accent)_/_0.08)] border border-[rgb(var(--accent)_/_0.15)] text-[rgb(var(--accent-hover))] hover:bg-[rgb(var(--accent-hover))] hover:text-white hover:border-transparent transition-all"
-                >
-                  Contribute {activeTab} →
-                </Link>
-              </motion.div>
-            ) : (
-              <div className="space-y-3">
-                {/* 1. Drive Files List */}
-                {files.map((file, i) => {
-                  const Icon    = getFileIcon(file.mimeType);
-                  const isPDF   = file.mimeType.includes('pdf');
-                  const isImage = file.mimeType.includes('image');
-                  const isDocx  = file.mimeType.includes('word') || file.mimeType.includes('document');
-                  const fileLabel = isPDF ? 'PDF' : isImage ? 'Image' : isDocx ? 'DOCX' : 'File';
-                  
-                  // Color themes for icons
-                  let badgeColors = "bg-[rgb(var(--accent)_/_0.1)] border-[rgb(var(--accent)_/_0.2)] text-[rgb(var(--accent-hover))]";
-                  if (isPDF) badgeColors = "bg-red-500/10 border-red-500/20 text-red-500";
-                  if (isImage) badgeColors = "bg-emerald-500/10 border-emerald-500/20 text-emerald-500";
-                  if (isDocx) badgeColors = "bg-blue-500/10 border-blue-500/20 text-blue-500";
-
-                  return (
-                    <motion.div
-                      key={file.id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: i * 0.04 }}
-                      className="card-hover p-4 flex items-center justify-between gap-4 group w-full overflow-hidden"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${badgeColors}`}>
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="font-semibold text-sm text-primary truncate" title={file.name}>
-                            {file.name}
-                          </div>
-                          <div className="text-xs text-muted-custom mt-1 flex items-center gap-2 flex-wrap font-medium">
-                            <span className="uppercase font-mono font-bold text-[10px] tracking-wider">{fileLabel}</span>
-                            {file.size && (
-                              <>
-                                <span className="text-[8px] opacity-40">•</span>
-                                <span>{formatSize(file.size)}</span>
-                              </>
-                            )}
-                            {file.modifiedTime && (
-                              <>
-                                <span className="text-[8px] opacity-40">•</span>
-                                <span>{new Date(file.modifiedTime).toLocaleDateString('en-IN')}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        {/* Secondary: Download (revealed on desktop hover, always shown on mobile) */}
-                        <a
-                          href={downloadUrl(file.id)}
-                          download={file.name}
-                          className="
-                            w-9 h-9 rounded-xl border border-custom bg-card-custom text-secondary hover:text-primary hover:bg-card-custom/80
-                            flex items-center justify-center transition-all duration-200 flex-shrink-0 shadow-sm
-                            md:opacity-0 md:scale-90 md:w-0 md:group-hover:opacity-100 md:group-hover:scale-100 md:group-hover:w-9
-                          "
-                          title="Download file"
-                          aria-label={`Download ${file.name}`}
-                        >
-                          <Download className="w-4 h-4" />
-                        </a>
-                        
-                        {/* Primary Action: View (always visible) */}
-                        <a
-                          href={previewUrl(file.id)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="
-                            px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 flex-shrink-0
-                            bg-[rgb(var(--accent)_/_0.08)] border border-[rgb(var(--accent)_/_0.15)] text-[rgb(var(--accent-hover))]
-                            hover:bg-[rgb(var(--accent-hover))] hover:text-white hover:border-transparent hover:shadow-md hover:shadow-indigo-500/10
-                          "
-                          title="View file"
-                          aria-label={`View ${file.name}`}
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>View</span>
-                        </a>
-                      </div>
-                    </motion.div>
-                  );
-                })}
-
-                {/* 2. Contributed Resources List */}
-                {contributedResources.map((res, i) => {
-                  const Icon = getFileIconForContributed(res.fileType);
-                  const isPending = res.status === 'pending';
-                  const isRejected = res.status === 'rejected';
-                  const isPDF = res.fileType === 'pdf';
-                  const isImage = res.fileType === 'image';
-                  const isDocx = res.fileType === 'docx';
-                  const isYT = res.fileType === 'youtube';
-
-                  let badgeColors = "bg-[rgb(var(--accent)_/_0.1)] border-[rgb(var(--accent)_/_0.2)] text-[rgb(var(--accent-hover))]";
-                  if (isPDF) badgeColors = "bg-red-500/10 border-red-500/20 text-red-500";
-                  if (isImage) badgeColors = "bg-emerald-500/10 border-emerald-500/20 text-emerald-500";
-                  if (isDocx) badgeColors = "bg-blue-500/10 border-blue-500/20 text-blue-500";
-                  if (isYT) badgeColors = "bg-rose-500/10 border-rose-500/20 text-rose-500";
-
-                  return (
-                    <motion.div
-                      key={res._id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: (files.length + i) * 0.04 }}
-                      className="card-hover p-4 flex items-center justify-between gap-4 group w-full overflow-hidden"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${badgeColors}`}>
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="font-semibold text-sm text-primary truncate flex items-center gap-2" title={res.title}>
-                            <span className="truncate">{res.title}</span>
-                            {isPending && (
-                              <span className="px-2 py-0.5 rounded bg-[rgb(var(--accent)_/_0.1)] text-[rgb(var(--accent-hover))] text-[9px] font-bold uppercase tracking-wider flex-shrink-0">
-                                Pending
-                              </span>
-                            )}
-                            {isRejected && (
-                              <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-400 text-[9px] font-bold uppercase tracking-wider flex-shrink-0">
-                                Rejected
-                              </span>
-                            )}
-                          </div>
-                          {isRejected && res.rejectionReason && (
-                            <p className="text-xs text-red-400 mt-1 font-semibold">Reason: {res.rejectionReason}</p>
-                          )}
-                          <div className="text-xs text-muted-custom mt-1 flex items-center gap-2 flex-wrap font-medium">
-                            <span className="uppercase font-mono font-bold text-[10px] tracking-wider">{res.fileType}</span>
-                            <span className="text-[8px] opacity-40">•</span>
-                            <span>By {res.uploadedBy}</span>
-                            {res.createdAt && (
-                              <>
-                                <span className="text-[8px] opacity-40">•</span>
-                                <span>{new Date(res.createdAt).toLocaleDateString('en-IN')}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        {/* Primary Action: Open / Download */}
-                        <a
-                          href={res.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="
-                            px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 flex-shrink-0
-                            bg-[rgb(var(--accent)_/_0.08)] border border-[rgb(var(--accent)_/_0.15)] text-[rgb(var(--accent-hover))]
-                            hover:bg-[rgb(var(--accent-hover))] hover:text-white hover:border-transparent hover:shadow-md hover:shadow-indigo-500/10
-                          "
-                          title="Open Resource"
-                          aria-label={`Open ${res.title}`}
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>Open</span>
-                        </a>
-                      </div>
-                    </motion.div>
-                  );
-                })}
+      {/* Tab Panel */}
+      <div
+        role="tabpanel"
+        id={`panel-${activeCategory.slug}`}
+        aria-labelledby={`tab-${activeCategory.slug}`}
+        className="space-y-4"
+      >
+        {/* In-Subject Controls (when loaded with files) */}
+        {fetchState === 'ok' && activeCategory.slug !== 'youtube' && (
+          <div className="study-surface p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <label htmlFor="subject-file-search" className="sr-only">
+                  Search within {label}
+                </label>
+                <Search className="w-4 h-4 text-secondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                <input
+                  id="subject-file-search"
+                  type="search"
+                  value={urlQuery}
+                  onChange={(e) => updateParams({ q: e.target.value || null })}
+                  placeholder={`Search inside ${activeCategory.label.toLowerCase()}...`}
+                  className="study-input pl-9 min-h-[44px] text-sm"
+                />
               </div>
-            )
-          )}
-        </motion.div>
-      </AnimatePresence>
 
-      {/* No modal — preview opens in a new browser tab */}
+              <div className="flex items-center gap-2">
+                <label htmlFor="subject-sort" className="sr-only">Sort resources</label>
+                <select
+                  id="subject-sort"
+                  value={urlSort}
+                  onChange={(e) => updateParams({ sort: e.target.value })}
+                  className="study-select min-h-[44px]"
+                >
+                  <option value="smart">
+                    {activeCategory.slug === 'pyq' ? 'Sort: Newest session' : 'Sort: By unit'}
+                  </option>
+                  <option value="title">Sort: Title (A–Z)</option>
+                  <option value="size">Sort: File size</option>
+                </select>
+              </div>
+            </div>
+
+            {/* PYQ Filter Pills & Dropdowns */}
+            {activeCategory.slug === 'pyq' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {([
+                  { id: 'all', label: 'All exams' },
+                  { id: 'supply', label: 'Supplementary' },
+                  { id: 'regular', label: 'Regular' },
+                ] as const).map((pill) => {
+                  const active = urlExamType === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateParams({ examType: pill.id === 'all' ? null : pill.id })}
+                      className={`px-3.5 min-h-[40px] rounded-full text-sm font-medium border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-accent text-on-accent border-accent'
+                          : 'bg-background text-primary border-border hover:bg-surface-hover'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+
+                {pyqFilterOptions.years.length > 0 && (
+                  <select
+                    aria-label="Filter by exam year"
+                    value={urlYear}
+                    onChange={(e) => updateParams({ year: e.target.value })}
+                    className="study-select min-h-[40px]"
+                  >
+                    <option value="all">All years</option>
+                    {pyqFilterOptions.years.map((y) => (
+                      <option key={y} value={String(y)}>{y}</option>
+                    ))}
+                  </select>
+                )}
+
+                {pyqFilterOptions.regs.length > 0 && (
+                  <select
+                    aria-label="Filter by regulation"
+                    value={urlReg}
+                    onChange={(e) => updateParams({ regulation: e.target.value })}
+                    className="study-select min-h-[40px]"
+                  >
+                    <option value="all">All regulations</option>
+                    {pyqFilterOptions.regs.map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {/* Notes Unit Coverage Selector */}
+            {activeCategory.slug === 'notes' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  aria-pressed={urlUnit === 'all'}
+                  onClick={() => updateParams({ unit: null })}
+                  className={`px-3 min-h-[38px] rounded-full text-[13px] font-medium border cursor-pointer tabular-nums ${
+                    urlUnit === 'all'
+                      ? 'bg-accent text-on-accent border-accent'
+                      : 'bg-background text-primary border-border hover:bg-surface-hover'
+                  }`}
+                >
+                  All ({allItems.length})
+                </button>
+                {[1, 2, 3, 4, 5].map((u) => {
+                  const count = unitCounts[String(u)] ?? 0;
+                  const active = urlUnit === String(u);
+                  return (
+                    <button
+                      key={u}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateParams({ unit: String(u) })}
+                      className={`px-3 min-h-[38px] rounded-full text-[13px] font-medium border cursor-pointer tabular-nums ${
+                        active
+                          ? 'bg-accent text-on-accent border-accent'
+                          : count === 0
+                            ? 'bg-background text-secondary border-border hover:bg-surface-hover'
+                            : 'bg-background text-primary border-border hover:bg-surface-hover'
+                      }`}
+                    >
+                      Unit {u} ({count})
+                    </button>
+                  );
+                })}
+                {unitCounts.additional > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={urlUnit === 'additional'}
+                    onClick={() => updateParams({ unit: 'additional' })}
+                    className={`px-3 min-h-[38px] rounded-full text-[13px] font-medium border cursor-pointer tabular-nums ${
+                      urlUnit === 'additional'
+                        ? 'bg-accent text-on-accent border-accent'
+                        : 'bg-background text-primary border-border hover:bg-surface-hover'
+                    }`}
+                  >
+                    Additional ({unitCounts.additional})
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Partial Warning Banner if Drive failed but DB contributions still loaded */}
+        {fetchState === 'ok' && fetchError && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-study bg-warning/10 border border-warning/30 text-warning text-sm">
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              {fetchError}
+            </span>
+            <button type="button" onClick={loadFiles} className="font-semibold underline cursor-pointer">
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* Loading State */}
+        {fetchState === 'loading' && (
+          <div className="space-y-3" aria-busy="true" aria-label="Loading resources">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="study-surface p-4 flex items-center gap-3">
+                <div className="skeleton w-10 h-10 rounded-lg flex-shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="skeleton h-5 w-2/3" />
+                  <div className="skeleton h-4 w-1/3" />
+                </div>
+                <div className="hidden sm:block skeleton h-11 w-28 rounded-study" />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Error State */}
+        {fetchState === 'error' && (
+          <StudyStatePanel
+            variant="error"
+            title="Couldn't load files right now"
+            description={fetchError || 'Check your connection and try again.'}
+            primaryAction={{ label: 'Retry', onClick: loadFiles }}
+            secondaryAction={{
+              label: 'Report an issue',
+              onClick: () =>
+                openReportModal({
+                  branch,
+                  semester,
+                  subjectId: decodedSubjectId,
+                  subjectLabel: label,
+                  tab: activeCategory.tab,
+                  defaultIssueType: 'Broken PDF/File',
+                }),
+            }}
+          />
+        )}
+
+        {/* Not Published State */}
+        {fetchState === 'not_published' && (
+          <StudyStatePanel
+            variant="not_published"
+            title="Not published yet"
+            description={`Materials for ${branch} ${semMeta.fullLabel} have not been published yet.`}
+            primaryAction={
+              availableSems.length > 0
+                ? {
+                    label: `Browse ${getSemesterMeta(availableSems[0]).shortLabel}`,
+                    href: `/branch/${encodeURIComponent(branch)}/semester/${availableSems[0]}`,
+                  }
+                : { label: 'Open study library', href: '/library' }
+            }
+            secondaryAction={{
+              label: 'Request material',
+              onClick: () =>
+                openReportModal({
+                  branch,
+                  semester,
+                  subjectId: decodedSubjectId,
+                  subjectLabel: label,
+                  tab: activeCategory.tab,
+                  defaultIssueType: 'Missing Study Material',
+                }),
+            }}
+          />
+        )}
+
+        {/* Empty State */}
+        {fetchState === 'empty' && (
+          <StudyStatePanel
+            variant="empty"
+            title={`No ${activeCategory.label.toLowerCase()} uploaded yet`}
+            description={`We checked ${label} (${semMeta.shortLabel}) and no ${activeCategory.label.toLowerCase()} are available yet.`}
+            primaryAction={{ label: `Contribute ${activeCategory.shortLabel}`, href: contributeHref }}
+            secondaryAction={{
+              label: 'Request material',
+              onClick: () =>
+                openReportModal({
+                  branch,
+                  semester,
+                  subjectId: decodedSubjectId,
+                  subjectLabel: label,
+                  tab: activeCategory.tab,
+                  defaultIssueType: 'Missing Study Material',
+                  defaultDescription: `Please add ${activeCategory.label} for ${label} (${branch}, ${semMeta.fullLabel}).`,
+                }),
+            }}
+          />
+        )}
+
+        {/* YouTube Tab Content */}
+        {fetchState === 'ok' && activeCategory.slug === 'youtube' && (
+          <div className="space-y-6">
+            {subjectInfo?.subject.youtube && subjectInfo.subject.youtube.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="study-section-title">Curated playlists</h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {subjectInfo.subject.youtube.map((pl) => (
+                    <SubjectPlaylistCard key={pl.url} title={pl.title} url={pl.url} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {ytLink && (
+              <div className="study-surface p-4 space-y-3">
+                <h2 className="text-base font-semibold text-primary">Reference playlist</h2>
+                <div className="aspect-video rounded-lg overflow-hidden bg-background border border-border">
+                  <iframe
+                    src={ytLink
+                      .replace('playlist?list=', 'embed/videoseries?list=')
+                      .replace('watch?v=', 'embed/')
+                      .replace('youtu.be/', 'youtube.com/embed/')}
+                    className="w-full h-full"
+                    allowFullScreen
+                    title={`${label} YouTube playlist`}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  />
+                </div>
+                <a
+                  href={ytLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
+                >
+                  Open on YouTube
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                </a>
+              </div>
+            )}
+
+            {dbResources.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="study-section-title">Contributed video links</h2>
+                <div className="space-y-2.5">{allItems.map(renderResourceRow)}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* File Lists (Notes grouped by Unit; PYQs sorted by session; others flat/sorted) */}
+        {fetchState === 'ok' && activeCategory.slug !== 'youtube' && (
+          filteredItems.length === 0 ? (
+            <StudyStatePanel
+              variant="empty"
+              title={
+                activeCategory.slug === 'notes' && urlUnit !== 'all' && urlUnit !== 'additional'
+                  ? `No Unit ${urlUnit} notes yet`
+                  : 'No files match your filters'
+              }
+              description={
+                activeCategory.slug === 'notes' && urlUnit !== 'all' && urlUnit !== 'additional'
+                  ? `We confirmed no Unit ${urlUnit} notes are uploaded for ${label} yet. You can request them or upload your own.`
+                  : 'Clear your active filters to see all available resources for this subject.'
+              }
+              primaryAction={{
+                label: 'Clear filters',
+                onClick: () =>
+                  updateParams({ unit: null, examType: null, year: null, month: null, regulation: null, q: null }),
+              }}
+              secondaryAction={{
+                label:
+                  activeCategory.slug === 'notes' && urlUnit !== 'all' && urlUnit !== 'additional'
+                    ? `Request Unit ${urlUnit} notes`
+                    : 'Request material',
+                onClick: () =>
+                  openReportModal({
+                    branch,
+                    semester,
+                    subjectId: decodedSubjectId,
+                    subjectLabel: label,
+                    tab: activeCategory.tab,
+                    defaultIssueType: 'Missing Study Material',
+                    defaultDescription:
+                      activeCategory.slug === 'notes' && urlUnit !== 'all' && urlUnit !== 'additional'
+                        ? `Requesting Unit ${urlUnit} notes for ${label} (${branch}, ${semMeta.fullLabel}).`
+                        : `Requesting ${activeCategory.label} for ${label}.`,
+                  }),
+              }}
+            />
+          ) : unitGroups ? (
+            <div className="space-y-6">
+              {unitGroups.map((group) => (
+                <section key={group.key} className="space-y-2.5">
+                  <h2 className="text-base font-semibold text-primary tabular-nums">
+                    {group.title}{' '}
+                    <span className="text-secondary font-normal">({group.items.length})</span>
+                  </h2>
+                  <div className="space-y-2.5">{group.items.map(renderResourceRow)}</div>
+                </section>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-2.5">{filteredItems.map(renderResourceRow)}</div>
+          )
+        )}
+
+        {/* Subtle Footer Action */}
+        <div className="pt-4 border-t border-border flex flex-wrap items-center justify-between gap-3 study-meta">
+          <span>Spot a missing paper or wrong label?</span>
+          <button
+            type="button"
+            onClick={() =>
+              openReportModal({
+                branch,
+                semester,
+                subjectId: decodedSubjectId,
+                subjectLabel: label,
+                tab: activeCategory.tab,
+                defaultIssueType: 'Missing Study Material',
+              })
+            }
+            className="text-accent font-medium hover:underline cursor-pointer min-h-[44px] inline-flex items-center"
+          >
+            Report an issue for {label}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 export default function SubjectPage() {
   return (
-    <Suspense fallback={
-      <div className="px-4 sm:px-6 md:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8 animate-pulse">
-        <div className="space-y-3">
-          <div className="skeleton h-4 w-32 rounded" />
-          <div className="skeleton h-8 w-64 rounded-xl" />
+    <Suspense
+      fallback={
+        <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 space-y-4">
+          <div className="skeleton h-4 w-56" />
+          <div className="skeleton h-9 w-80" />
+          <div className="skeleton h-12 w-full rounded-study" />
+          <div className="skeleton h-20 w-full rounded-study" />
+          <div className="skeleton h-20 w-full rounded-study" />
         </div>
-        <div className="skeleton h-12 w-96 rounded-2xl" />
-        <div className="space-y-3">
-          <div className="skeleton h-14 rounded-xl" />
-          <div className="skeleton h-14 rounded-xl" />
-          <div className="skeleton h-14 rounded-xl" />
-        </div>
-      </div>
-    }>
+      }
+    >
       <SubjectPageContent />
     </Suspense>
   );

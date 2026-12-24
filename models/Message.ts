@@ -14,11 +14,15 @@ export interface IView {
 }
 
 export interface IMessageDoc extends Document {
-  authorId: string;       // rollNumber
+  authorId: string;       // rollNumber (hidden from non-admins in API response)
   authorName: string;
   authorRole: 'student' | 'admin';
   text: string;
   channel: string;
+  subjectTag?: string;
+  semesterTag?: number | null;
+  isResolved?: boolean;
+  resolvedBy?: string;
   replyTo?: IReplyRef;
   views?: IView[];
   createdAt: Date;
@@ -45,19 +49,23 @@ const ViewSchema = new Schema(
 
 const MessageSchema = new Schema<IMessageDoc>(
   {
-    authorId:   { type: String, required: true, trim: true, uppercase: true },
-    authorName: { type: String, required: true, trim: true },
-    authorRole: { type: String, required: true, enum: ['student', 'admin'] },
-    text:       { type: String, required: true, trim: true, maxlength: 2000 },
-    channel:    { type: String, required: true, default: COMMUNITY_CONFIG.DEFAULT_CHANNEL, index: true },
-    replyTo:    { type: ReplyRefSchema, default: undefined },
-    views:      { type: [ViewSchema], default: [] },
+    authorId:    { type: String, required: true, trim: true, uppercase: true },
+    authorName:  { type: String, required: true, trim: true },
+    authorRole:  { type: String, required: true, enum: ['student', 'admin'] },
+    text:        { type: String, required: true, trim: true, maxlength: 2000 },
+    channel:     { type: String, required: true, default: COMMUNITY_CONFIG.DEFAULT_CHANNEL, index: true },
+    subjectTag:  { type: String, trim: true, default: '' },
+    semesterTag: { type: Number, min: 1, max: 8, default: null },
+    isResolved:  { type: Boolean, default: false },
+    resolvedBy:  { type: String, default: '' },
+    replyTo:     { type: ReplyRefSchema, default: undefined },
+    views:       { type: [ViewSchema], default: [] },
   },
   { timestamps: true, collection: COMMUNITY_CONFIG.COLLECTION }
 );
 
-// For the main feed query: channel + createdAt sorted
 MessageSchema.index({ channel: 1, createdAt: -1 });
+MessageSchema.index({ subjectTag: 1, semesterTag: 1 });
 
 const Message: Model<IMessageDoc> =
   mongoose.models.Message ??
