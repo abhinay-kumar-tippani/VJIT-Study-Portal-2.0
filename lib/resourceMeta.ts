@@ -244,7 +244,12 @@ function parseUnitAndPart(cleaned: string): {
 
 function isOpaqueNumericName(base: string): boolean {
   const compact = base.replace(/[\s_\-.]/g, '');
-  return compact.length >= 6 && /^\d+$/.test(compact);
+  if (compact.length >= 6 && /^\d+$/.test(compact)) return true;
+  // Camera / WhatsApp auto-generated filenames like IMG_20260403_121000586 or IMG-20260629-WA0000
+  if (/^(img|pic|doc|scan|cam|whatsappimage|screenshot)[\s_\-]*\d{6,}([\s_\-]*(wa\d+|\d+))*$/i.test(base.trim())) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -314,7 +319,7 @@ export function parseResourceMeta(
       }
     } else if (opaque || overrideOpaque) {
       primaryTitle = `Unlabelled paper (${fileFormat})`;
-      qualifier = 'Needs metadata review';
+      qualifier = '';
       needsReview = true;
     } else {
       primaryTitle = cleaned || fileName;
@@ -337,7 +342,7 @@ export function parseResourceMeta(
     }
   } else if (opaque || overrideOpaque) {
     primaryTitle = `Unlabelled file (${fileFormat})`;
-    qualifier = 'Needs metadata review';
+    qualifier = '';
     needsReview = true;
   } else {
     primaryTitle = cleaned.replace(/\s*-\s*/g, ' — ').trim() || fileName;

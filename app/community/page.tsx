@@ -257,7 +257,7 @@ export default function CommunityPage() {
                 type="search"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search messages or topics..."
+                placeholder="Search messages..."
                 className="study-input pl-9 min-h-[40px] text-sm"
               />
             </div>

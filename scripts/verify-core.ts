@@ -140,6 +140,13 @@ test('parseResourceMeta distinguishes July 2024 Regular vs Supplementary & never
   assert.equal(numericOverride.needsReview, true);
   assert.ok(!numericOverride.displayTitle.includes('17827303099168970650951934637314'));
 
+  const camImg = parseResourceMeta('IMG_20260403_121000586', { mimeType: 'image', tab: 'notes' });
+  assert.equal(camImg.needsReview, true);
+  assert.equal(camImg.qualifier, '');
+
+  const waImg = parseResourceMeta('IMG-20260629-WA0000', { mimeType: 'image', tab: 'notes' });
+  assert.equal(waImg.needsReview, true);
+
   const underscores = parseResourceMeta('Computer_Networks_Question_Bank_ All units', {
     tab: 'qbank',
     override: { title: 'Computer_Networks_Question_Bank_ All units' },
