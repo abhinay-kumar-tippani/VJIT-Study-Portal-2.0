@@ -76,7 +76,7 @@ export default function SemesterPage() {
             branch={decodedBranch}
             value={semester}
             onChange={(s) => router.push(`/branch/${encodeURIComponent(decodedBranch)}/semester/${s}`)}
-            className="w-60"
+            className="w-full sm:w-auto sm:min-w-[260px]"
           />
           {!isHomeTerm && (
             <Link

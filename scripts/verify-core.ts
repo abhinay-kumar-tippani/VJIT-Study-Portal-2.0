@@ -131,6 +131,20 @@ test('parseResourceMeta distinguishes July 2024 Regular vs Supplementary & never
   const numeric = parseResourceMeta('1719283746501.jpg', { mimeType: 'image/jpeg', tab: 'PYQs' });
   assert.equal(numeric.needsReview, true);
   assert.equal(numeric.examYear, null);
+
+  const numericOverride = parseResourceMeta('17827303099168970650951934637314', {
+    mimeType: 'image',
+    tab: 'PYQs',
+    override: { title: '17827303099168970650951934637314' },
+  });
+  assert.equal(numericOverride.needsReview, true);
+  assert.ok(!numericOverride.displayTitle.includes('17827303099168970650951934637314'));
+
+  const underscores = parseResourceMeta('Computer_Networks_Question_Bank_ All units', {
+    tab: 'qbank',
+    override: { title: 'Computer_Networks_Question_Bank_ All units' },
+  });
+  assert.equal(underscores.displayTitle, 'Computer Networks Question Bank All units');
 });
 
 test('groupByUnit groups Unit 3 Normalization & Problems with Unit 3 and puts ARIES.pdf in Additional', () => {

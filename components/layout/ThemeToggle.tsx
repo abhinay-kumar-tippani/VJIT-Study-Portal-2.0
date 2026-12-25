@@ -52,17 +52,17 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       <span>{isDark ? 'Dark theme' : 'Light theme'}</span>
       <span
         aria-hidden="true"
-        className={`ml-auto w-9 h-5 rounded-full relative transition-colors border ${
+        className={`ml-auto w-10 h-5 rounded-full relative flex-shrink-0 transition-colors border ${
           isDark
             ? 'bg-accent border-accent'
             : 'bg-surface-hover border-control-border/60'
         }`}
       >
         <span
-          className={`absolute top-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
             isDark
-              ? 'translate-x-[18px] bg-on-accent'
-              : 'translate-x-0.5 bg-secondary'
+              ? 'translate-x-5 bg-on-accent'
+              : 'translate-x-0 bg-secondary'
           }`}
         />
       </span>

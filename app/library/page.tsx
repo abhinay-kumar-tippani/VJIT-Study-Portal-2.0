@@ -79,16 +79,16 @@ function LibraryContent() {
   return (
     <div className="max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
       {/* Header matching PDF Page 2 Proposal */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="study-title">Study library</h1>
           <p className="study-meta text-sm mt-1">
             Browse any semester or branch without changing your saved academic semester.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 study-meta">
-          <span className="px-3 py-1.5 rounded-full bg-surface border border-border text-primary font-medium">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 study-meta flex-shrink-0">
+          <span className="px-3 py-1.5 rounded-full bg-surface border border-border text-primary font-medium whitespace-nowrap">
             Home semester: {homeSemMeta.shortLabel}
           </span>
           {isBrowsingElsewhere && (
@@ -99,7 +99,7 @@ function LibraryContent() {
                 setSemester(homeSem);
                 setQuery('');
               }}
-              className="study-action-secondary"
+              className="study-action-secondary whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
               <span>Return to my semester</span>
@@ -123,7 +123,7 @@ function LibraryContent() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Try DBMS PYQs, DBMS July 2024 supply, CN Unit 2, or DM"
+            placeholder="DBMS PYQs, July 2024 supply, CN Unit 2, or DM"
             className="study-input pl-11"
           />
         </div>

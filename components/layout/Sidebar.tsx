@@ -20,7 +20,7 @@ const PUBLIC_PATHS = ['/', '/login', '/signup'];
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { session, preferences } = usePreferences();
+  const { session, sessionLoaded, preferences, refreshSession } = usePreferences();
   const { studyContext, reportRequest, clearReportRequest } = useStudyContext();
 
   const [isOpenMobile, setIsOpenMobile] = useState(false);
@@ -136,6 +136,7 @@ export function Sidebar() {
       localStorage.removeItem('seen_approved_resources');
       localStorage.removeItem('vjit_ai_sessions');
       await fetch('/api/auth/logout', { method: 'POST' });
+      await refreshSession();
     } finally {
       router.push('/login');
       router.refresh();
@@ -361,14 +362,20 @@ export function Sidebar() {
                   <p className="text-sm font-semibold text-primary truncate">{session.name}</p>
                   <p className="text-[12px] text-secondary truncate">
                     {homeBranch} · {homeSemMeta.code}
-                    {session.isSuperAdmin ? ' · Super Admin' : session.isAdmin ? ' · Admin' : ''}
                   </p>
+                  {(session.isSuperAdmin || session.isAdmin) && (
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-surface-hover border border-border text-[11px] font-medium text-accent leading-none">
+                      {session.isSuperAdmin ? 'Super Admin' : 'Admin'}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
-          {session ? (
+          {!sessionLoaded ? (
+            <div className="skeleton h-[44px] w-full rounded-study" aria-hidden="true" />
+          ) : session ? (
             <button
               type="button"
               onClick={handleLogout}

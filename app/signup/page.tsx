@@ -8,10 +8,12 @@ import {
 } from 'lucide-react';
 import { evaluateRollEligibility, SUPPORTED_COHORTS_SUMMARY } from '@/lib/branch';
 import { sanitizeRedirect } from '@/lib/safeRedirect';
+import { usePreferences } from '@/components/providers/AppProviders';
 
 function SignupFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { refreshSession } = usePreferences();
   const nextPath = sanitizeRedirect(searchParams.get('next'), '/dashboard');
 
   const [form, setForm] = useState({ rollNumber: '', name: '', password: '', confirm: '' });
@@ -65,6 +67,7 @@ function SignupFormContent() {
         if (data.reason) setErrorReason(data.reason);
         return;
       }
+      await refreshSession();
       router.push(nextPath);
       router.refresh();
     } catch {

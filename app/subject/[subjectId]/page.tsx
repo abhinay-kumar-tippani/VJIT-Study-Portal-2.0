@@ -121,7 +121,11 @@ function SubjectPageContent() {
     ? semParam
     : preferences.academicSemester;
 
-  const subjectInfo = getSubjectById(branch, semester, decodedSubjectId);
+  const subjectInfo = useMemo(
+    () => getSubjectById(branch, semester, decodedSubjectId),
+    [branch, semester, decodedSubjectId]
+  );
+  const hasCuratedYtConfig = Boolean(subjectInfo?.subject.youtube?.length);
   const label = searchParams.get('label') || subjectInfo?.subject.label || decodedSubjectId;
   const semMeta = getSemesterMeta(semester);
   const subjectType = subjectInfo?.type ?? (decodedSubjectId.toLowerCase().endsWith('-lab') ? 'lab' : 'theory');
@@ -276,8 +280,7 @@ function SubjectPageContent() {
       setYtLink(loadedYt);
       setDbResources(loadedDB);
 
-      const hasCuratedYt =
-        activeCategory.slug === 'youtube' && Boolean(subjectInfo?.subject.youtube?.length);
+      const hasCuratedYt = activeCategory.slug === 'youtube' && hasCuratedYtConfig;
 
       if (loadedDrive.length > 0 || loadedDB.length > 0 || loadedYt || hasCuratedYt) {
         setFetchState('ok');
@@ -295,7 +298,7 @@ function SubjectPageContent() {
       setFetchState('error');
       setFetchError("Couldn't load files right now. Check your connection and try again.");
     }
-  }, [activeCategory.tab, activeCategory.dbType, activeCategory.slug, branch, semester, decodedSubjectId, label, subjectInfo]);
+  }, [activeCategory.tab, activeCategory.dbType, activeCategory.slug, branch, semester, decodedSubjectId, label, hasCuratedYtConfig]);
 
   useEffect(() => {
     loadFiles();
@@ -712,7 +715,7 @@ function SubjectPageContent() {
       <div
         role="tablist"
         aria-label="Resource categories"
-        className="hidden sm:flex items-center gap-1 border-b border-border overflow-x-auto"
+        className="hidden sm:flex items-center gap-0.5 border-b border-border overflow-x-auto overflow-y-hidden no-scrollbar"
       >
         {RESOURCE_CATEGORIES.map((cat, idx) => {
           const Icon = TAB_ICONS[cat.slug];
@@ -739,7 +742,7 @@ function SubjectPageContent() {
                   regulation: null,
                 })
               }
-              className={`min-h-[44px] px-3.5 py-2 flex items-center gap-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors cursor-pointer ${
+              className={`min-h-[44px] px-3 py-2 flex items-center gap-1.5 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors cursor-pointer flex-shrink-0 ${
                 isActive
                   ? 'border-accent text-accent font-semibold bg-surface-hover/40'
                   : 'border-transparent text-secondary hover:text-primary hover:bg-surface-hover/40'

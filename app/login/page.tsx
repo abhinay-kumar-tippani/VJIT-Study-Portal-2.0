@@ -9,10 +9,12 @@ import {
 } from 'lucide-react';
 import { sanitizeRedirect } from '@/lib/safeRedirect';
 import { useFocusTrap } from '@/lib/hooks/useFocusTrap';
+import { usePreferences } from '@/components/providers/AppProviders';
 
 function LoginFormContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { refreshSession } = usePreferences();
   const nextPath = sanitizeRedirect(searchParams.get('next'), '/dashboard');
 
   const [form, setForm] = useState({ rollNumber: '', password: '' });
@@ -52,6 +54,7 @@ function LoginFormContent() {
         setError(data.error ?? 'Sign in failed. Please check your roll number and password.');
         return;
       }
+      await refreshSession();
       router.push(nextPath);
       router.refresh();
     } catch {

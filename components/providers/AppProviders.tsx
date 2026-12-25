@@ -3,7 +3,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
-import { usePathname } from 'next/navigation';
 import type { PinnedSubject, SavedResourceItem, UserPreferences, Branch } from '@/types';
 import { DEFAULT_ACADEMIC_SEM } from '@/lib/subjects';
 
@@ -71,7 +70,6 @@ const DEFAULT_PREFS: UserPreferences = {
 const PrefsContext = createContext<PrefsCtxValue | null>(null);
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
   const [studyContext, setStudyContextState] = useState<ActiveStudyContext>({});
   const [reportRequest, setReportRequest] = useState<(Partial<ActiveStudyContext> & { defaultIssueType?: string; defaultDescription?: string; nonce: number }) | null>(null);
 
@@ -117,7 +115,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     refreshSession();
-  }, [pathname, refreshSession]);
+  }, [refreshSession]);
 
   useEffect(() => {
     if (session?.rollNumber) {
@@ -232,7 +230,20 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   );
 
   const setStudyContext = useCallback((ctx: ActiveStudyContext) => {
-    setStudyContextState(ctx);
+    setStudyContextState((prev) => {
+      if (
+        prev.branch === ctx.branch &&
+        prev.semester === ctx.semester &&
+        prev.subjectId === ctx.subjectId &&
+        prev.subjectLabel === ctx.subjectLabel &&
+        prev.tab === ctx.tab &&
+        prev.fileName === ctx.fileName &&
+        prev.pageUrl === ctx.pageUrl
+      ) {
+        return prev;
+      }
+      return ctx;
+    });
   }, []);
 
   const clearStudyContext = useCallback(() => {

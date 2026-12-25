@@ -291,15 +291,20 @@ export function parseResourceMeta(
 
   const isPYQ = tabLower.includes('pyq') || tabLower.includes('past');
   const opaque = isOpaqueNumericName(base);
+  const overrideOpaque = Boolean(override?.title && isOpaqueNumericName(stripExtension(override.title)));
+  const cleanOverrideTitle =
+    override?.title && !overrideOpaque
+      ? override.title.replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+      : '';
 
-  let primaryTitle = override?.title?.trim() || '';
+  let primaryTitle = cleanOverrideTitle;
   let qualifier = '';
   let needsReview = false;
 
   if (isPYQ) {
     const typeLabel = formatExamTypeLabel(parsedExamType);
-    if (override?.title?.trim()) {
-      primaryTitle = override.title.trim();
+    if (cleanOverrideTitle) {
+      primaryTitle = cleanOverrideTitle;
       qualifier = typeLabel;
     } else if (examSession) {
       primaryTitle = examSession;
@@ -307,7 +312,7 @@ export function parseResourceMeta(
       if (parsedExamType === 'unknown' && (fileFormat === 'Image' || !/\b(dbms|cn|dm|daa|os|java|atcd|iai|pc|se)\b/i.test(cleaned))) {
         needsReview = true;
       }
-    } else if (opaque) {
+    } else if (opaque || overrideOpaque) {
       primaryTitle = `Unlabelled paper (${fileFormat})`;
       qualifier = 'Needs metadata review';
       needsReview = true;
@@ -316,7 +321,7 @@ export function parseResourceMeta(
       qualifier = typeLabel;
       if (parsedExamType === 'unknown') needsReview = true;
     }
-  } else if (unit !== null && !override?.title?.trim()) {
+  } else if (unit !== null && !cleanOverrideTitle) {
     primaryTitle = `Unit ${unit}`;
     if (part !== null && topic) {
       qualifier = `Part ${part} · ${topic}`;
@@ -325,12 +330,12 @@ export function parseResourceMeta(
     } else if (topic) {
       qualifier = topic;
     }
-  } else if (override?.title?.trim()) {
-    primaryTitle = override.title.trim();
+  } else if (cleanOverrideTitle) {
+    primaryTitle = cleanOverrideTitle;
     if (unit !== null && !primaryTitle.toLowerCase().includes('unit')) {
       qualifier = `Unit ${unit}`;
     }
-  } else if (opaque) {
+  } else if (opaque || overrideOpaque) {
     primaryTitle = `Unlabelled file (${fileFormat})`;
     qualifier = 'Needs metadata review';
     needsReview = true;

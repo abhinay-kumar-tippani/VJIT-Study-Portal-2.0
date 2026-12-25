@@ -70,8 +70,10 @@ export async function POST(req: NextRequest) {
     console.error('[login]', err);
     return NextResponse.json(
       {
-        error: 'Server error',
-        detail: err instanceof Error ? err.message : String(err),
+        error: 'Server error. Please try again shortly.',
+        ...(process.env.NODE_ENV !== 'production'
+          ? { detail: err instanceof Error ? err.message : String(err) }
+          : {}),
       },
       { status: 500 }
     );

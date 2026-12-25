@@ -541,8 +541,8 @@ export default function CommunityPage() {
                 }
               }}
               rows={1}
-              placeholder="Ask a question or help a classmate..."
-              className="study-input flex-1 resize-none max-h-32 overflow-y-auto"
+              placeholder="Ask a question..."
+              className="study-input flex-1 resize-none max-h-32 overflow-y-auto py-2.5 leading-normal"
             />
             <button
               type="button"
@@ -556,7 +556,9 @@ export default function CommunityPage() {
           </div>
 
           <p className="study-meta text-[12px]">
-            Visible to signed-in VJIT students. Your display name is shown; your roll number is hidden from other students.
+            {isAdmin
+              ? 'Admin view: student roll numbers are shown for moderation; other students only see display names.'
+              : 'Visible to signed-in VJIT students. Your display name is shown; your roll number is hidden from other students.'}
           </p>
         </div>
       </div>

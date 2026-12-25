@@ -14,6 +14,7 @@ import {
   getSemesterCoverage,
   groupBranchSubjects,
 } from '@/lib/subjects';
+import { parseResourceMeta } from '@/lib/resourceMeta';
 import { SubjectCard, SubjectCardSkeleton } from '@/components/ui/SubjectCard';
 import { BranchSelect, SemesterSelect } from '@/components/ui/StudySelects';
 import { CoverageBadge } from '@/components/ui/StatusState';
@@ -189,8 +190,11 @@ export default function DashboardPage() {
           aria-label="Search subjects, past papers, notes, or labs"
         >
           <Search className="w-5 h-5 text-secondary flex-shrink-0" aria-hidden="true" />
-          <span className="flex-1 text-base text-secondary truncate">
-            Search subjects or papers (e.g. DBMS PYQs, CN Unit 2, DM)
+          <span className="flex-1 text-base text-secondary truncate sm:hidden">
+            Search subjects or papers...
+          </span>
+          <span className="flex-1 text-base text-secondary truncate hidden sm:inline">
+            Search subjects or papers (DBMS PYQs, CN Unit 2, DM)
           </span>
           <kbd className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-background border border-border text-[12px] font-mono text-secondary flex-shrink-0">
             {shortcutHint}
@@ -198,9 +202,9 @@ export default function DashboardPage() {
         </button>
 
         {/* 2. Current Branch & Saved Academic Semester Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-border">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-border">
           <div className="min-w-0">
-            <h1 className="study-title">
+            <h1 className="study-title whitespace-normal">
               {session?.name ? `${session.name.split(' ')[0]}'s study hub` : 'Study hub'}
             </h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-secondary">
@@ -211,17 +215,17 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-shrink-0">
             <button
               type="button"
               onClick={() => setEditingTerm((v) => !v)}
-              className="study-action-secondary"
+              className="study-action-secondary whitespace-nowrap"
               aria-expanded={editingTerm}
             >
               <Settings2 className="w-4 h-4" aria-hidden="true" />
               <span>Change my semester</span>
             </button>
-            <Link href="/library" className="study-action">
+            <Link href="/library" className="study-action whitespace-nowrap">
               <span>Browse all semesters</span>
             </Link>
           </div>
@@ -301,7 +305,7 @@ export default function DashboardPage() {
       {/* 4. Quick Access Strip */}
       <section aria-labelledby="quick-access-heading" className="space-y-3">
         <h2 id="quick-access-heading" className="sr-only">Quick access</h2>
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap">
           {quickAccessLinks.map((q) => {
             if (q.local && !grouped?.lab.length) return null;
             return (
@@ -571,14 +575,16 @@ export default function DashboardPage() {
         <section aria-labelledby="recent-uploads-heading" className="space-y-3">
           <h2 id="recent-uploads-heading" className="study-section-title">Recently uploaded</h2>
           <div className="study-surface divide-y divide-border overflow-hidden">
-            {recentUploads.map((r) => (
+            {recentUploads.map((r) => {
+              const parsed = parseResourceMeta(r.title, { tab: r.type });
+              return (
               <Link
                 key={r._id}
                 href={`/subject/${encodeURIComponent(r.subject)}?branch=${encodeURIComponent(r.branch)}&semester=${r.semester}&tab=${encodeURIComponent(r.type)}`}
                 className="flex items-center justify-between gap-3 p-4 hover:bg-surface-hover transition-colors"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="study-file-title line-clamp-1">{r.title}</p>
+                  <p className="study-file-title line-clamp-1">{parsed.displayTitle}</p>
                   <p className="study-meta mt-0.5 truncate">
                     {r.subject} · {r.branch} · {SEMESTER_META[r.semester]?.shortLabel ?? `Sem ${r.semester}`}
                     {r.uploaderDisplayName ? ` · By ${r.uploaderDisplayName}` : ''}
@@ -586,7 +592,8 @@ export default function DashboardPage() {
                 </div>
                 <ArrowRight className="w-4 h-4 text-secondary flex-shrink-0" aria-hidden="true" />
               </Link>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

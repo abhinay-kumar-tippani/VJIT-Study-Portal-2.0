@@ -592,10 +592,10 @@ function ContributeContent() {
                   id="contrib-type"
                   value={form.type}
                   onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}
-                  className="study-select w-full"
+                  className="study-select w-full h-[44px]"
                 >
                   {RESOURCE_CATEGORIES.map((c) => (
-                    <option key={c.slug} value={c.dbType}>{c.label}</option>
+                    <option key={c.slug} value={c.dbType}>{c.shortLabel}</option>
                   ))}
                 </select>
               </div>
@@ -741,7 +741,7 @@ function ContributeContent() {
                     placeholder="e.g. R22"
                     value={form.regulation}
                     onChange={(e) => setForm((f) => ({ ...f, regulation: e.target.value }))}
-                    className="study-input uppercase"
+                    className="study-input uppercase placeholder:normal-case"
                   />
                 </div>
               </div>

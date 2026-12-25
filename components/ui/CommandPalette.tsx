@@ -26,6 +26,7 @@ export function CommandPalette() {
   const listRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const pointerMovedRef = useRef(false);
   const router = useRouter();
   const { session, preferences } = usePreferences();
 
@@ -146,6 +147,8 @@ export function CommandPalette() {
     if (open) {
       setQuery('');
       setRemoteFiles([]);
+      setSelectedIndex(0);
+      pointerMovedRef.current = false;
       setTimeout(() => inputRef.current?.focus(), 40);
     } else if (openerRef.current && typeof openerRef.current.focus === 'function') {
       openerRef.current.focus();
@@ -229,7 +232,13 @@ export function CommandPalette() {
               aria-selected={selected}
               type="button"
               onClick={() => navigate(result)}
-              onMouseEnter={() => setSelectedIndex(idx)}
+              onMouseMove={() => {
+                pointerMovedRef.current = true;
+                if (selectedIndex !== idx) setSelectedIndex(idx);
+              }}
+              onMouseEnter={() => {
+                if (pointerMovedRef.current) setSelectedIndex(idx);
+              }}
               className={`w-full flex items-center gap-3 px-4 py-2.5 min-h-[52px] text-left transition-colors cursor-pointer ${
                 selected ? 'bg-surface-hover' : 'hover:bg-surface-hover/60'
               }`}

@@ -167,8 +167,8 @@ function AIPageContent() {
   const [showAdvancedKey, setShowAdvancedKey] = useState(false);
   const [showScopeEditor, setShowScopeEditor] = useState(false);
 
-  // History sidebar / mobile drawer
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // History sidebar / mobile drawer (closed by default so JARVIS keeps full readable width above the fold)
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState('');
@@ -588,9 +588,9 @@ function AIPageContent() {
 
       {/* Mobile History Drawer */}
       {mobileHistoryOpen && (
-        <div className="fixed inset-0 z-50 md:hidden">
+        <div className="fixed inset-0 z-[60] md:hidden">
           <div
-            className="absolute inset-0 bg-primary/45"
+            className="absolute inset-0 bg-black/55"
             onClick={() => setMobileHistoryOpen(false)}
             aria-hidden="true"
           />
@@ -598,7 +598,7 @@ function AIPageContent() {
             role="dialog"
             aria-modal="true"
             aria-label="Chat history"
-            className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-surface border-r border-border p-4 shadow-elevated"
+            className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-surface border-r border-border p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-elevated"
           >
             {renderHistoryList()}
           </div>
@@ -607,43 +607,43 @@ function AIPageContent() {
 
       {/* Main Chat Container */}
       <div className="flex-1 flex flex-col min-w-0 bg-surface border border-border rounded-study overflow-hidden">
-        {/* Header */}
-        <header className="px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Header — single crisp row on both desktop and mobile */}
+        <header className="px-3 sm:px-4 py-2.5 border-b border-border flex items-center justify-between gap-2 flex-nowrap">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => {
                 if (window.innerWidth < 768) setMobileHistoryOpen(true);
                 else setSidebarOpen((o) => !o);
               }}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-study border border-border text-secondary hover:text-primary hover:bg-surface-hover flex-shrink-0 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-study border border-border text-secondary hover:text-primary hover:bg-surface-hover flex-shrink-0 cursor-pointer text-sm font-medium"
               aria-label="Toggle chat history"
             >
               <Menu className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden lg:inline">History</span>
             </button>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-base font-semibold text-primary">JARVIS</h1>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-nowrap">
+                <h1 className="text-base font-semibold text-primary whitespace-nowrap">JARVIS</h1>
                 <span className={`px-2 py-0.5 rounded-full border text-[12px] font-medium whitespace-nowrap ${badge.cls}`}>
                   {badge.label}
                 </span>
               </div>
-              <p className="study-meta truncate">Academic study assistant with course citations</p>
+              <p className="study-meta truncate hidden sm:block">Study assistant with course citations</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowAdvancedKey((v) => !v)}
-              aria-expanded={showAdvancedKey}
-              className="study-action-secondary h-[44px] px-3"
-            >
-              <Settings className="w-4 h-4" aria-hidden="true" />
-              <span className="hidden sm:inline">API key</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedKey((v) => !v)}
+            aria-expanded={showAdvancedKey}
+            aria-label="API key settings"
+            className="study-action-secondary h-[44px] px-3 flex-shrink-0 whitespace-nowrap"
+          >
+            <Settings className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden sm:inline">API key</span>
+          </button>
         </header>
 
         {/* Collapsible Advanced API Key Panel */}
@@ -753,13 +753,13 @@ function AIPageContent() {
               </div>
 
               {/* Contextual Prompt Suggestions */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {suggestedPrompts.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
                     onClick={() => sendMessage(prompt)}
-                    className="study-surface-interactive p-3.5 text-left text-sm font-medium text-primary min-h-[48px] cursor-pointer"
+                    className="study-surface-interactive px-3 py-2.5 text-left text-[13px] leading-snug font-medium text-primary min-h-[44px] cursor-pointer"
                   >
                     {prompt}
                   </button>
